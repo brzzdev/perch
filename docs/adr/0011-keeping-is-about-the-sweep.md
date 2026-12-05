@@ -4,8 +4,7 @@
 
 ## Considered options
 
-- **A *Pinned* section** — hoist kept branches to the top of every navigation picker, list them whether or not they existed anywhere, and draw the ones that existed nowhere as inert `absent` rows. Dropped: it protected nothing, because a kept branch was always removable by name, and a picker section that exists to say "this branch matters" is decoration for a fact the user already knows.
-- **Greying *Kept* rows in `br rm`'s picker**, as [ADR 0009](./0009-branch-removal-earns-a-subverb.md) first had it. Dropped: a kept branch was already removable by name, so disabling its row bought a confirmation step, not safety.
+- **Reading *Kept* beyond the sweep** — hoist kept branches into a *Pinned* section at the top of every navigation picker, list them whether or not they existed anywhere, draw the ones that existed nowhere as inert `absent` rows, and grey them in `br rm`'s picker, as [ADR 0009](./0009-branch-removal-earns-a-subverb.md) first had it. Dropped: none of it protected anything, because a kept branch was always removable by name. A picker section that exists to say "this branch matters" is decoration for a fact the user already knows, and a disabled row bought a confirmation step, not safety.
 
 ## Consequences
 

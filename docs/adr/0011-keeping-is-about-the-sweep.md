@@ -1,6 +1,6 @@
 # Keeping is about the sweep
 
-`perch.keep` exists to hold a branch back from the merged-branch cleanup prompt: `develop` and `staging` land in the anchor constantly and are not finished with. That is one job, and it is a good one, so *Kept* is a property of the sweep alone, and nothing else reads it.
+`perch.keep` exists to hold a branch back from the merged-branch cleanup prompt: `develop` and `staging` land in the anchor constantly and are not finished with. That is one job, and it is a good one. *Kept* is a property of the sweep alone, and nothing else reads it.
 
 ## Considered options
 

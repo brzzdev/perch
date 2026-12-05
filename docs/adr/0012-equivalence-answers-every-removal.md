@@ -1,6 +1,6 @@
 # Equivalence answers every removal
 
-`br rm` and `wt rm` used to mirror `git branch -d` alone, keeping the *Equivalent* proof to stale cleanup. On a forge that deletes the head branch on merge, as GitHub does, that rule answers every squash merge wrongly: the upstream goes `[gone]`, `-d` falls back to HEAD, and HEAD never holds the squashed commits under their own hashes. So `wt rm .` on a merged pull request asked to discard work that had already landed, on every merge, and a warning given every time is a warning nobody reads. The named removals now ask for the same proof the sweep does, and an *Equivalent* branch goes without being asked about.
+Mirroring `git branch -d` alone answers every squash merge wrongly on a forge that deletes the head branch on merge, as GitHub does: the upstream goes `[gone]`, `-d` falls back to HEAD, and HEAD never holds the squashed commits under their own hashes. So `wt rm .` on a merged pull request asked to discard work that had already landed, on every merge, and a warning given every time is a warning nobody reads. The named removals, `br rm` and `wt rm`, now ask for the same proof the sweep does, and an *Equivalent* branch goes without being asked about.
 
 ## Considered options
 

@@ -1,6 +1,6 @@
 # Warned means forceable
 
-git-switch destroys things that git itself guards behind `--force` and `-D`: worktree directories holding uncommitted files, and branches holding unmerged commits. Rather than choosing globally between "always ask" (tedious, and a checkbox that sometimes does nothing) and "never ask" (silent data loss), a destructive step may skip confirmation **only where the user was already shown that specific risk**. In a picker, the row markers are that warning — `●` for uncommitted changes, `↑N` for unmerged commits — so ticking a marked row forces. A target named on the command line (`wt rm .`) has no row to mark, so a confirmation naming the same risks stands in for the marker. Where nothing is at risk, nothing is asked.
+perch destroys things that git itself guards behind `--force` and `-D`: worktree directories holding uncommitted files, and branches holding unmerged commits. Rather than choosing globally between "always ask" (tedious, and a checkbox that sometimes does nothing) and "never ask" (silent data loss), a destructive step may skip confirmation **only where the user was already shown that specific risk**. In a picker, the row markers are that warning — `●` for uncommitted changes, `↑N` for unmerged commits — so ticking a marked row forces. A target named on the command line (`wt rm .`) has no row to mark, so a confirmation naming the same risks stands in for the marker. Where nothing is at risk, nothing is asked.
 
 ## Consequences
 

@@ -6,7 +6,7 @@
 
 Worktrees created by `git-switch wt` have a life outside git — an editor or session manager wants to open them, and to forget them again when they go. Git covers half of that already: `git worktree add` fires `post-checkout`, distinguishable from an ordinary checkout by the null SHA it passes as the previous ref. Git fires *nothing* on `git worktree remove` — confirmed against githooks(5)'s closed list, the single hook call site in `builtin/worktree.c`, and empirically on git 2.55. Rather than an integration living half in a git hook parsing SHAs out of `$1` and half in `git-switch`, both moments are `git-switch`'s: two shell commands read from git config, `git-switch.hook.created` and `git-switch.hook.removed`, run for their effect and never consulted. A hook is told what happened; it is never asked.
 
-The alternative to building anything was the `post-checkout` route plus living without teardown, and it is a real option — it is why this decision needed recording at all. The research snapshot behind it, `docs/research/post-switch-hooks.md` in git history, records what git, jj, gh, cargo and direnv each do, pinned to the versions it was checked against.
+The alternative to building anything was the `post-checkout` route plus living without teardown, and it is a real option — it is why this decision needed recording at all. The research snapshot behind it, `git show f5f4567:docs/research/post-switch-hooks.md`, records what git, jj, gh, cargo and direnv each do, pinned to the versions it was checked against.
 
 ## Consequences
 

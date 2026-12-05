@@ -1327,15 +1327,12 @@ pub enum Unmerged {
 /// Every `branch.<name>.remote` and `.merge` entry, NUL-separated. A repo with
 /// none makes `--get-regexp` exit 1 silently, and it reads as empty.
 fn read_upstream_config() -> AppResult<String> {
-    let output = git_cmd(None)
-        .args([
-            "config",
-            "-z",
-            "--get-regexp",
-            r"^branch\..*\.(remote|merge)$",
-        ])
-        .output()?;
-    match output_text("config", output) {
+    match run(&[
+        "config",
+        "-z",
+        "--get-regexp",
+        r"^branch\..*\.(remote|merge)$",
+    ]) {
         Err(Error::Git { message, .. }) if message.is_empty() => Ok(String::new()),
         result => result,
     }

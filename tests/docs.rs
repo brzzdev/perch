@@ -33,7 +33,6 @@ fn markdown_files() -> Vec<PathBuf> {
     files
 }
 
-/// Every `offence` found in the repo's Markdown, each prefixed with its file.
 fn offences(find: impl Fn(&Path, &str) -> Vec<String>) -> Vec<String> {
     let mut found = Vec::new();
     for file in markdown_files() {
@@ -54,6 +53,7 @@ fn link_destinations(text: &str) -> Vec<&str> {
     let references = text
         .lines()
         .filter_map(|line| line.trim_start().strip_prefix('[')?.split_once("]: "))
+        .filter(|(label, _)| !label.starts_with('^'))
         .map(|(_, rest)| rest);
     inline
         .chain(references)

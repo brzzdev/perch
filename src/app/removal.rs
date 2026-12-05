@@ -1856,7 +1856,7 @@ mod tests {
     }
 
     fn run_git(dir: &Path, args: &[&str]) -> String {
-        let output = crate::git::git_cmd(Some(dir))
+        let output = git::git_cmd(Some(dir))
             .args(args)
             .output()
             .expect("run git");

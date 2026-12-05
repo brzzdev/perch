@@ -29,12 +29,14 @@ fn every_git_perch_starts_goes_through_git_cmd() {
     let mut inside = 0;
     for file in rust_files(&root.join("src")) {
         let text = fs::read_to_string(&file).unwrap();
-        let lines: Vec<&str> = text.lines().collect();
-        for (index, line) in lines.iter().enumerate() {
+        let mut previous = "";
+        for (index, line) in text.lines().enumerate() {
+            let above = previous;
+            previous = line;
             if !line.contains(GIT_SPAWN) {
                 continue;
             }
-            if index > 0 && lines[index - 1].contains(GIT_CMD_SIGNATURE) {
+            if above.contains(GIT_CMD_SIGNATURE) {
                 inside += 1;
                 continue;
             }

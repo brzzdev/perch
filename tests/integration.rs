@@ -47,11 +47,14 @@ fn cwd_at(path: &Path) -> CwdGuard {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Blinds the git `command` runs to the developer's global and system config.
+/// Blinds git to the developer's global and system config.
+const GIT_CONFIG_ISOLATION: [(&str, &str); 2] = [
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+];
+
 fn isolate_git_config(command: &mut Command) -> &mut Command {
-    command
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+    command.envs(GIT_CONFIG_ISOLATION)
 }
 
 fn git_command() -> Command {
@@ -5909,6 +5912,9 @@ fn perch_pty_command(dir: &Path, args: &[&str]) -> portable_pty::CommandBuilder 
     cmd.args(args);
     cmd.cwd(dir);
     cmd.env("PERCH_NO_HOOKS", "1");
+    for (name, value) in GIT_CONFIG_ISOLATION {
+        cmd.env(name, value);
+    }
     cmd
 }
 

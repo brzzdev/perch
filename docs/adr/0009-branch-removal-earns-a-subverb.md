@@ -1,6 +1,6 @@
 # Branch removal earns a subverb
 
-`br rm` removes local branches, while `wt rm` continues to remove worktrees and their branches. Without it, the command that removes a branch is harder to discover than the operation: `wt rm` strongly suggests a matching `br rm`, and Perch already owns the picker, risk markers, and removal rules that make it more than an alias for `git branch -d`.
+`br rm` removes local branches, while `wt rm` continues to remove worktrees and their branches. Without it, the command that removes a branch is harder to discover than the operation: `wt rm` strongly suggests a matching `br rm`, and perch already owns the picker, risk markers, and removal rules that make it more than an alias for `git branch -d`.
 
 ## Considered options
 

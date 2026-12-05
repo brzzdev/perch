@@ -1,7 +1,5 @@
 # Proof of equivalence is a license
 
-> [ADR 0012](./0012-equivalence-answers-every-removal.md) adds a route ahead of the others: an anchor that already reaches the branch's tip proves it, which proves an untouched branch too. Every other consequence stands.
-
 A squash-merged branch is unmerged by every test git offers: its commits are not ancestors of the
 anchor, so `git branch -d` refuses it and the picker draws `↑N` over work that already landed. The
 warning is true and useless — the commits it names are irrecoverable only in the sense that their
@@ -24,7 +22,8 @@ explicit `--force`, which [ADR 0001](./0001-warned-means-forceable.md) did not a
 
 ## How it is proven
 
-Three routes besides that one, and any one proves it, because work lands in more shapes than one test
+Besides the ancestry route that [ADR 0012](./0012-equivalence-answers-every-removal.md) puts ahead of
+them, three routes prove it, and any one suffices, because work lands in more shapes than one test
 sees:
 
 - **The patch already landed.** The branch's whole diff over its merge-base is synthesised as one

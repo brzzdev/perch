@@ -4153,6 +4153,44 @@ fn br_rm_upstream_ignores_an_upstream_only_git_config_names() {
 }
 
 #[test]
+fn a_switch_pulls_from_the_tracked_remote_rather_than_one_git_config_names() {
+    let (_bare, work) = setup();
+    let fork = TempDir::new().unwrap();
+    git(fork.path(), &["init", "--bare"]);
+    git(
+        work.path(),
+        &["remote", "add", "fork", fork.path().to_str().unwrap()],
+    );
+    git(work.path(), &["checkout", "-b", "feature"]);
+    git(work.path(), &["push", "-u", "origin", "feature"]);
+    commit_in(work.path(), "fork.txt", "fork work");
+    git(work.path(), &["push", "fork", "feature"]);
+    git(work.path(), &["reset", "--hard", "origin/feature"]);
+    commit_in(work.path(), "origin.txt", "origin work");
+    git(work.path(), &["push", "origin", "feature"]);
+    let origin_tip = remote_branch_tip(work.path(), "origin", "feature");
+    git(work.path(), &["reset", "--hard", "HEAD~1"]);
+    git(work.path(), &["checkout", "main"]);
+    let config = work.path().join("other.cfg");
+    fs::write(&config, "[branch \"feature\"]\n\tremote = fork\n").unwrap();
+
+    let output = perch_command(work.path(), &["feature"])
+        .env("GIT_CONFIG", &config)
+        .env("PERCH_NO_HOOKS", "1")
+        .output()
+        .expect("failed to run perch");
+
+    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
+    let head = git(work.path(), &["rev-parse", "HEAD"]);
+    assert_eq!(
+        Some(stdout_str(&head).trim().to_string()),
+        origin_tip,
+        "stderr: {}",
+        stderr_str(&output)
+    );
+}
+
+#[test]
 fn br_rm_upstream_uses_the_configured_non_origin_remote() {
     let (_bare, work) = setup_with_remote("upstream");
     git(work.path(), &["branch", "feature"]);
@@ -4833,6 +4871,37 @@ fn wt_rm_dot_deletes_a_branch_its_unfetched_upstream_holds() {
     assert!(
         !local_branch_exists(&work, "feature"),
         "the server holds every commit, so the branch should go"
+    );
+}
+
+#[test]
+fn wt_rm_dot_asks_the_server_in_force_rather_than_one_git_config_names() {
+    let (_bare, parent, work) = setup_with_parent();
+    let elsewhere = TempDir::new().unwrap();
+    git(elsewhere.path(), &["init", "--bare"]);
+    let path = add_worktree(&work, &parent, "feature");
+    commit_in(&path, "new.txt", "pushed work");
+    push_and_unfetch(&path, "feature");
+    let config = parent.path().join("other.cfg");
+    fs::write(
+        &config,
+        format!(
+            "[remote \"origin\"]\n\turl = {}\n",
+            elsewhere.path().display()
+        ),
+    )
+    .unwrap();
+
+    let output = perch_command(&path, &["wt", "rm", "."])
+        .env("GIT_CONFIG", &config)
+        .env("PERCH_NO_HOOKS", "1")
+        .output()
+        .expect("failed to run perch");
+
+    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
+    assert!(
+        !local_branch_exists(&work, "feature"),
+        "the server in force holds every commit, so the branch should go"
     );
 }
 
@@ -6826,6 +6895,30 @@ fn a_multi_valued_config_key_is_not_reported_as_left_behind() {
     assert!(
         !config.contains("branch.feature."),
         "and both really did go; got: {config}"
+    );
+}
+
+#[test]
+fn a_proven_delete_clears_the_branchs_config_whatever_git_config_names() {
+    let (_bare, work) = setup();
+    push_topic_branch(work.path(), "feature");
+    squash_merge_upstream(work.path(), "feature");
+    let config = work.path().join("other.cfg");
+    fs::write(&config, "").unwrap();
+
+    let output = perch_command(work.path(), &["br", "rm", "feature"])
+        .env("GIT_CONFIG", &config)
+        .env("PERCH_NO_HOOKS", "1")
+        .output()
+        .expect("failed to run perch");
+
+    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
+    assert!(!local_branch_exists(work.path(), "feature"));
+    let listing = stdout_str(&git(work.path(), &["config", "--list", "--name-only"]));
+    assert!(
+        !listing.contains("branch.feature."),
+        "a later feature would inherit this upstream; stderr: {}",
+        stderr_str(&output)
     );
 }
 

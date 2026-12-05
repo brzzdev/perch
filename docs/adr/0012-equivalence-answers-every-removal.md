@@ -4,7 +4,7 @@ Mirroring `git branch -d` alone answers every squash merge wrongly on a forge th
 
 ## Considered options
 
-- **Keeping the proof to stale cleanup**, as [ADR 0009](./0009-branch-removal-earns-a-subverb.md) first had it. Dropped: it asked to discard every squash-merged pull request's work, as above.
+- **Keeping the proof to stale cleanup**, as [ADR 0009](./0009-branch-removal-earns-a-subverb.md) first had it. Dropped: where the forge deletes the head branch on merge, it asked to discard every squash-merged pull request's work, as above.
 - **The three routes alone**, as [ADR 0005](./0005-proof-of-equivalence-is-a-license.md) lists them, which prove nothing of a branch with no diff over the anchor. Dropped: a merge-commit pull request leaves them no diff to find.
 
 ## Consequences

@@ -5,7 +5,7 @@
 A squash-merged branch is unmerged by every test git offers: its commits are not ancestors of the
 anchor, so `git branch -d` refuses it and the picker draws `↑N` over work that already landed. The
 warning is true and useless — the commits it names are irrecoverable only in the sense that their
-*hashes* are, and their content sits in the anchor under another name. So git-switch proves the
+*hashes* are, and their content sits in the anchor under another name. So perch proves the
 content case for itself: a branch whose whole diff against the anchor is already present there as
 some other commit is *Equivalent*, carries no *Risk*, draws no *Marker*, and is deleted without
 being asked about. That makes proof a third source of *License* alongside the markers shown and an
@@ -109,5 +109,5 @@ sees:
   alike in the picker. The picker answers "may this go?", not "how did it get in?".
 - **Answering costs a write.** The proof synthesises the branch's diff as one commit via
   `commit-tree`, and `merge-tree --write-tree` writes the merged tree, both of which put dangling
-  objects in the repository — the only mutations git-switch makes in order to observe something.
+  objects in the repository — the only mutations perch makes in order to observe something.
   They are unreachable and gc reaps them.

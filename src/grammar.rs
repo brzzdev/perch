@@ -1296,6 +1296,15 @@ mod tests {
     }
 
     #[test]
+    fn branch_removal_refuses_a_repeated_option() {
+        let error = parse(&args(&["br", "rm", "topic", "--upstream", "--upstream"])).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "invalid `perch br rm` invocation: duplicate option '--upstream'"
+        );
+    }
+
+    #[test]
     fn parses_shell_integration_invocations() {
         assert_eq!(
             parse(&args(&["shell", "init", "fish"])),

@@ -1343,12 +1343,6 @@ fn bash_complete_line(dir: &Path, comp_line: Option<&str>, words: &str, cword: u
     bash.output().expect("failed to run bash completion")
 }
 
-fn require_shell(shell: &str) {
-    if let Err(error) = Command::new(shell).arg("--version").output() {
-        panic!("{shell} is required for this test but would not run: {error}");
-    }
-}
-
 /// What fish completes `line` to, with this build's `perch` first on `PATH`.
 fn fish_complete(dir: &Path, line: &str) -> Output {
     let bin = Path::new(env!("CARGO_BIN_EXE_perch")).parent().unwrap();
@@ -1399,7 +1393,6 @@ fn bash_br_rm_completion_offers_one_target_and_only_long_flags() {
 
 #[test]
 fn zsh_br_rm_completion_rejects_a_double_dash() {
-    require_shell("zsh");
     let completions = concat!(env!("CARGO_MANIFEST_DIR"), "/completions/_perch");
     let script = format!(
         "function _describe {{ : }}\n\
@@ -1423,7 +1416,6 @@ fn zsh_br_rm_completion_rejects_a_double_dash() {
 
 #[test]
 fn fish_br_rm_completion_rejects_a_double_dash() {
-    require_shell("fish");
     let (_bare, work) = setup();
     git(work.path(), &["branch", "feature"]);
     let output = fish_complete(work.path(), "perch br rm -- ");
@@ -1478,7 +1470,6 @@ fn bash_completion_answers_from_the_dash_c_repo_past_the_global_options() {
 
 #[test]
 fn zsh_completion_passes_the_global_options_on_to_the_binary() {
-    require_shell("zsh");
     let completions = concat!(env!("CARGO_MANIFEST_DIR"), "/completions/_perch");
     let script = format!(
         "function _describe {{ : }}\n\
@@ -1555,7 +1546,6 @@ fn bash_completion_expands_only_an_unquoted_home_tilde() {
 
 #[test]
 fn fish_completion_answers_from_the_dash_c_repo_past_the_global_options() {
-    require_shell("fish");
     let (_bare, work) = setup();
     git(work.path(), &["branch", "feature"]);
     let elsewhere = TempDir::new().unwrap();
@@ -1589,7 +1579,6 @@ fn bash_wt_completion_offers_branches_after_a_worktree_name() {
 
 #[test]
 fn zsh_wt_completion_asks_for_branches_after_a_worktree_name() {
-    require_shell("zsh");
     let completions = concat!(env!("CARGO_MANIFEST_DIR"), "/completions/_perch");
     let script = format!(
         "function _describe {{ : }}\n\
@@ -1617,7 +1606,6 @@ fn zsh_wt_completion_asks_for_branches_after_a_worktree_name() {
 
 #[test]
 fn fish_wt_completion_offers_branches_after_a_worktree_name() {
-    require_shell("fish");
     let (_bare, work) = setup();
     git(work.path(), &["branch", "feature"]);
     let output = fish_complete(work.path(), "perch wt short ");
@@ -7572,7 +7560,6 @@ fn shell_init_defines_the_wrapper_and_both_shortcuts() {
             r#"eval "$(perch shell init zsh)"; print -l ${(k)functions[(I)(perch|br|wt)]}"#,
         ),
     ] {
-        require_shell(shell);
         let output = Command::new(shell)
             .args(["-c", script])
             .env("HOME", home.path())
@@ -7582,7 +7569,7 @@ fn shell_init_defines_the_wrapper_and_both_shortcuts() {
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("ZDOTDIR")
             .output()
-            .unwrap();
+            .expect(shell);
 
         assert!(output.status.success(), "{shell}: {}", stderr_str(&output));
         let mut defined: Vec<_> = stdout_str(&output)
@@ -7596,7 +7583,10 @@ fn shell_init_defines_the_wrapper_and_both_shortcuts() {
 
 #[test]
 fn shell_install_follows_a_zdotdir_that_zshenv_sets_without_exporting() {
-    require_shell("/bin/zsh");
+    Command::new("/bin/zsh")
+        .arg("--version")
+        .output()
+        .expect("failed to run /bin/zsh");
     let home = TempDir::new().unwrap();
     fs::write(home.path().join(".zshenv"), "ZDOTDIR=$HOME/zsh\n").unwrap();
 

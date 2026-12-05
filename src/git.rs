@@ -70,14 +70,16 @@ pub fn current_remote(dir: Option<&Path>, current: Option<&str>) -> String {
     DEFAULT_REMOTE.to_string()
 }
 
-/// The remote `branch.<branch>.remote` names, if any.
+/// The remote `branch.<branch>.remote` names, if any, in the config in force,
+/// as `fetch` and `pull` read it, so `GIT_CONFIG` is left out.
 #[must_use]
 pub fn tracked_remote(dir: Option<&Path>, branch: &str) -> Option<String> {
-    let output = run_in(
-        dir,
-        &["config", "--get", &format!("branch.{branch}.remote")],
-    )
-    .ok()?;
+    let output = git_cmd(dir)
+        .args(["config", "--get", &format!("branch.{branch}.remote")])
+        .env_remove("GIT_CONFIG")
+        .output()
+        .ok()?;
+    let output = output_text("config", output).ok()?;
     let name = output.lines().next()?.trim();
     // `.` means the upstream is a local branch: there is no remote to fetch from.
     (!name.is_empty() && name != ".").then(|| name.to_string())
@@ -1648,10 +1650,16 @@ fn server_tips(
 /// The URL `remote` names as configured, before `insteadOf`, read where its
 /// `branch.<name>` config was, and only where `ls-remote` from `dir` rewrites
 /// it to the one server git contacts from here, and that server is the same
-/// repository from any directory.
+/// repository from any directory. `GIT_CONFIG` is left out, as `ls-remote`
+/// ignores it.
 fn upstream_url(dir: Option<&Path>, remote: &str) -> Option<String> {
     let key = format!("remote.{remote}.url");
-    let url = match run(&["config", "--get-all", &key]) {
+    let configured = git_cmd(None)
+        .args(["config", "--get-all", &key])
+        .env_remove("GIT_CONFIG")
+        .output()
+        .ok()?;
+    let url = match output_text("config", configured) {
         Ok(urls) => configured_url(&urls)?.to_string(),
         Err(_) => remote.to_string(),
     };
@@ -2252,7 +2260,10 @@ fn clear_branch_config(dir: Option<&Path>, branch: &str) -> BranchDeleteOutcome 
     };
     to_clear.dedup();
     for key in &to_clear {
-        let _ = run_in(dir, &["config", "--local", "--unset-all", key]);
+        let _ = git_cmd(dir)
+            .args(["config", "--local", "--unset-all", key])
+            .env_remove("GIT_CONFIG")
+            .output();
     }
     let left = match local_config_keys(dir) {
         Ok(listing) => keys(listing),
@@ -2265,7 +2276,12 @@ fn clear_branch_config(dir: Option<&Path>, branch: &str) -> BranchDeleteOutcome 
 }
 
 fn local_config_keys(dir: Option<&Path>) -> AppResult<String> {
-    run_in(dir, &["config", "--local", "--list", "--name-only", "-z"])
+    // `git config` refuses `--local` alongside a `GIT_CONFIG` file.
+    let output = git_cmd(dir)
+        .args(["config", "--local", "--list", "--name-only", "-z"])
+        .env_remove("GIT_CONFIG")
+        .output()?;
+    output_text("config", output)
 }
 
 /// The branch and field of a `branch.<name>.<field>` config key, or `None` for

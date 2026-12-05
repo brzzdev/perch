@@ -53,13 +53,9 @@ const GIT_CONFIG_ISOLATION: [(&str, &str); 2] = [
     ("GIT_CONFIG_NOSYSTEM", "1"),
 ];
 
-fn isolate_git_config(command: &mut Command) -> &mut Command {
-    command.envs(GIT_CONFIG_ISOLATION)
-}
-
 fn git_command() -> Command {
     let mut command = Command::new("git");
-    isolate_git_config(&mut command);
+    command.envs(GIT_CONFIG_ISOLATION);
     command
 }
 
@@ -106,7 +102,9 @@ fn perch_command(dir: &Path, args: &[&str]) -> Command {
     // A transport program in the developer's own environment would make every
     // worktree fetch for itself, and the tests that count fetches say so. So
     // would a relative or empty `PATH` entry, or a relative `GIT_EXEC_PATH`.
-    isolate_git_config(cmd.args(args).current_dir(dir))
+    cmd.args(args)
+        .current_dir(dir)
+        .envs(GIT_CONFIG_ISOLATION)
         .env_remove("GIT_PROXY_COMMAND")
         .env_remove("GIT_SSH")
         .env_remove("GIT_SSH_COMMAND");

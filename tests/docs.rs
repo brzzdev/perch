@@ -1,5 +1,9 @@
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use common::files_with_extension;
 
 const CITED_EXTENSIONS: [&str; 7] = ["bash", "fish", "md", "rs", "sh", "toml", "yml"];
 const MARKDOWN_EXTENSION: &str = "md";
@@ -8,28 +12,19 @@ fn repo_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn is_markdown(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext == MARKDOWN_EXTENSION)
-}
-
 fn markdown_files() -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = fs::read_dir(repo_root())
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| is_markdown(path))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == MARKDOWN_EXTENSION)
+        })
         .collect();
-    let mut pending = vec![repo_root().join("docs")];
-    while let Some(dir) = pending.pop() {
-        for entry in fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                pending.push(path);
-            } else if is_markdown(&path) {
-                files.push(path);
-            }
-        }
-    }
+    files.extend(files_with_extension(
+        &repo_root().join("docs"),
+        MARKDOWN_EXTENSION,
+    ));
     files
 }
 

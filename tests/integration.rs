@@ -7569,7 +7569,7 @@ fn shell_init_defines_the_wrapper_and_both_shortcuts() {
             .env_remove("XDG_CONFIG_HOME")
             .env_remove("ZDOTDIR")
             .output()
-            .expect(shell);
+            .unwrap_or_else(|error| panic!("failed to run {shell}: {error}"));
 
         assert!(output.status.success(), "{shell}: {}", stderr_str(&output));
         let mut defined: Vec<_> = stdout_str(&output)
@@ -7583,6 +7583,7 @@ fn shell_init_defines_the_wrapper_and_both_shortcuts() {
 
 #[test]
 fn shell_install_follows_a_zdotdir_that_zshenv_sets_without_exporting() {
+    // perch falls back to ~/.zshrc when zsh won't start, so check it starts here.
     Command::new("/bin/zsh")
         .arg("--version")
         .output()

@@ -172,7 +172,7 @@ confirmed against the shipped zsh completions at
 
 **The two commands that matter for this design are `worktree open` and `workspace close`, not
 `worktree create` / `worktree remove`.** `switch` already creates and destroys the checkout
-itself (`src/app/wt.rs:333` calls `git::worktree_add`; removal goes through
+itself (`src/app/wt.rs` calls `git::worktree_add`; removal goes through
 `src/app/removal.rs`). Handing that job to herdr would mean giving up everything `switch`
 knows about staleness, risk markers and licensing. What is wanted is the *adopt* and
 *disown* halves:
@@ -291,8 +291,8 @@ confirmed by `herdr --skill`:
 
 `switch` and herdr disagree about where worktrees go, and about slashes.
 
-- `switch`, `src/app/wt.rs:503-513` (`worktree_path_for`): `<main-parent>/worktrees/<repo>/<branch>`.
-  README.md:99 — "Worktrees land at `../worktrees/<repo>/<branch>` relative to the main
+- `switch`, `src/app/wt.rs` (`worktree_path_for`): `<main-parent>/worktrees/<repo>/<branch>`.
+  README.md — "Worktrees land at `../worktrees/<repo>/<branch>` relative to the main
   checkout. Branch names with slashes (`feature/foo`) preserve their structure as
   subdirectories."
 - herdr: `<worktrees.directory>/<repo>/<branch-slug>`, default root `~/.herdr/worktrees`
@@ -768,7 +768,7 @@ The vote is 3–1 against repo-checked-in config, and the one dissenter regrets 
 
 `switch` operates on repos cloned from elsewhere. It belongs firmly in the first group. If it
 ever grows hooks, the config should be either user-global or in git config
-(`git-switch.hook.*`, matching the existing `git-switch.keep` at `src/git.rs:482`) — and if
+(`git-switch.hook.*`, matching the existing `git-switch.keep` at `src/git.rs`) — and if
 per-repo, then in `.git/config`, which does not travel with a clone, never in a tracked file.
 
 Note that even git config is not entirely free of this: `git clone` does not copy `.git/config`
@@ -793,7 +793,7 @@ hooks:
   scopes failure to discarding one tool's output. Both argue the same thing for
   post-worktree-create: the checkout succeeded, so do not undo it — report the non-zero exit
   loudly and carry on. This matches how `src/app/wt.rs` already handles non-fatal trouble, e.g.
-  the `update_in` failure at `wt.rs:48-54` and the stale-branch check at `wt.rs:78-86`, both of
+  the `update_in` failure at `wt.rs` and the stale-branch check at `wt.rs`, both of
   which print a `!` warning and continue.
 
 ### 4.3 The three options this research surfaces
@@ -810,8 +810,8 @@ distinguish `switch wt` from a bare `git worktree add`; the hook's non-zero exit
 
 **Option B — a narrow, purpose-built herdr integration in `switch`.**
 Two calls at two known points: `herdr worktree open --path <path> --no-focus` after
-`create_worktree` succeeds (`src/app/wt.rs:316-355`), and `herdr workspace close <id>` in
-`run_rm` before the checkout goes (`src/app/wt.rs:138-206`), with the id looked up beforehand
+`create_worktree` succeeds (`src/app/wt.rs`), and `herdr workspace close <id>` in
+`run_rm` before the checkout goes (`src/app/wt.rs`), with the id looked up beforehand
 via `herdr worktree list`'s `open_workspace_id` (§1.5). Guarded by
 `HERDR_ENV=1` (herdr's own documented probe, per `herdr --skill`: "verify that this agent is
 running inside a Herdr-managed pane: `test "${HERDR_ENV:-}" = 1`") plus `herdr` on `PATH`, and

@@ -121,7 +121,7 @@ A word a *Verb* reads before it reads a branch name. `br` reads `rm`; `wt` reads
 _Avoid_: Subcommand, flag, option
 
 **Grammar**:
-The rules that decide whether each word names a *Command word*, *Subverb*, option, *Worktree directory name*, or branch. Each rule is a test in `src/grammar.rs`.
+The rules that decide whether each word names a *Command word*, *Subverb*, option, *Worktree directory name*, or branch. Its rules are tests in `src/grammar.rs` and `tests/integration.rs`.
 _Avoid_: Dispatch, parsing
 
 **`.`**:

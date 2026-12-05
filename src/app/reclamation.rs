@@ -245,7 +245,7 @@ fn repository_lock(config: &Path) -> AppResult<File> {
 }
 
 fn configured_records(config: &Path) -> AppResult<Vec<Record>> {
-    let output = Command::new("git")
+    let output = git::git_cmd(None)
         .arg("config")
         .arg("--file")
         .arg(config)
@@ -268,7 +268,7 @@ fn configured_records(config: &Path) -> AppResult<Vec<Record>> {
 
 fn record_config(config: &Path, record: &Record) -> AppResult<()> {
     let value = record.encode()?;
-    let output = Command::new("git")
+    let output = git::git_cmd(None)
         .arg("config")
         .arg("--file")
         .arg(config)
@@ -286,7 +286,7 @@ fn record_config(config: &Path, record: &Record) -> AppResult<()> {
 
 fn forget_config(config: &Path, record: &Record) -> AppResult<()> {
     let value = record.encode()?;
-    let output = Command::new("git")
+    let output = git::git_cmd(None)
         .arg("config")
         .arg("--file")
         .arg(config)

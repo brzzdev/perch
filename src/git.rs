@@ -70,16 +70,14 @@ pub fn current_remote(dir: Option<&Path>, current: Option<&str>) -> String {
     DEFAULT_REMOTE.to_string()
 }
 
-/// The remote `branch.<branch>.remote` names, if any, in the config in force,
-/// as `fetch` and `pull` read it, so `GIT_CONFIG` is left out.
+/// The remote `branch.<branch>.remote` names, if any.
 #[must_use]
 pub fn tracked_remote(dir: Option<&Path>, branch: &str) -> Option<String> {
-    let output = git_cmd(dir)
-        .args(["config", "--get", &format!("branch.{branch}.remote")])
-        .env_remove("GIT_CONFIG")
-        .output()
-        .ok()?;
-    let output = output_text("config", output).ok()?;
+    let output = run_in(
+        dir,
+        &["config", "--get", &format!("branch.{branch}.remote")],
+    )
+    .ok()?;
     let name = output.lines().next()?.trim();
     // `.` means the upstream is a local branch: there is no remote to fetch from.
     (!name.is_empty() && name != ".").then(|| name.to_string())
@@ -199,7 +197,7 @@ pub fn stash_push() -> AppResult<()> {
 }
 
 pub fn stash_pop() -> AppResult<StashPopOutcome> {
-    let output = Command::new("git").args(["stash", "pop"]).output()?;
+    let output = git_cmd(None).args(["stash", "pop"]).output()?;
     if output.status.success() {
         return Ok(StashPopOutcome::Clean);
     }
@@ -231,7 +229,7 @@ pub fn checkout(branch: &str, preferred: &str) -> AppResult<()> {
         Some(start) => vec!["checkout", "--quiet", "--track", "-b", branch, start],
         None => vec!["checkout", "--quiet", branch],
     };
-    let output = Command::new("git").args(&args).output()?;
+    let output = git_cmd(None).args(&args).output()?;
     if output.status.success() {
         return Ok(());
     }
@@ -256,7 +254,7 @@ pub fn checkout(branch: &str, preferred: &str) -> AppResult<()> {
 
     // Submodule checkout failed — likely missing objects. Fetch inside
     // each submodule and retry once.
-    let _ = Command::new("git")
+    let _ = git_cmd(None)
         .args(["submodule", "foreach", "--recursive", "git", "fetch"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -281,7 +279,7 @@ pub fn is_local_branch(branch: &str) -> AppResult<bool> {
 
 /// Refuses a name `git check-ref-format --branch` rejects, such as one led by `-`.
 fn ensure_branch_name(branch: &str) -> AppResult<()> {
-    let valid = Command::new("git")
+    let valid = git_cmd(None)
         .args(["check-ref-format", "--branch", branch])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -435,7 +433,7 @@ fn fetch_args(remote: &str) -> [&str; 4] {
 
 /// The repository's common directory, shared by all its worktrees.
 pub fn common_dir() -> AppResult<PathBuf> {
-    let output = Command::new("git")
+    let output = git_cmd(None)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .output()?;
     if !output.status.success() {
@@ -739,9 +737,6 @@ pub(crate) fn names_one_repository(url: &str) -> bool {
 /// Entries come back NUL-separated, which keeps a value containing a newline
 /// whole — line-separated output would split it into two entries that no
 /// longer say what the config does.
-///
-/// `GIT_CONFIG` is left out: `git config` would list only that file, while
-/// `git fetch` ignores it and reads the config actually in force.
 #[must_use]
 pub fn config_entries(dir: Option<&Path>) -> Vec<String> {
     listed_config(dir, &[])
@@ -754,7 +749,6 @@ fn listed_config(dir: Option<&Path>, source: &[&str]) -> Vec<String> {
         .arg("config")
         .args(source)
         .args(["--null", "--list"])
-        .env_remove("GIT_CONFIG")
         .output()
         .ok()
         .filter(|output| output.status.success())
@@ -772,13 +766,13 @@ fn listed_config(dir: Option<&Path>, source: &[&str]) -> Vec<String> {
 /// conflict markers in real time. On failure the rebase is aborted, leaving
 /// the working tree clean.
 pub fn rebase(onto: &str) -> AppResult<RebaseOutcome> {
-    let status = Command::new("git")
+    let status = git_cmd(None)
         .args(["-c", "advice.skippedCherryPicks=false", "rebase", onto])
         .status()?;
     if status.success() {
         return Ok(RebaseOutcome::Clean);
     }
-    let _ = Command::new("git")
+    let _ = git_cmd(None)
         .args(["rebase", "--abort"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1332,9 +1326,6 @@ pub enum Unmerged {
 
 /// Every `branch.<name>.remote` and `.merge` entry, NUL-separated. A repo with
 /// none makes `--get-regexp` exit 1 silently, and it reads as empty.
-///
-/// Reads the config in force, as `for-each-ref`, `ls-remote` and `push` do, so
-/// `GIT_CONFIG` is left out, as for [`config_entries`].
 fn read_upstream_config() -> AppResult<String> {
     let output = git_cmd(None)
         .args([
@@ -1343,7 +1334,6 @@ fn read_upstream_config() -> AppResult<String> {
             "--get-regexp",
             r"^branch\..*\.(remote|merge)$",
         ])
-        .env_remove("GIT_CONFIG")
         .output()?;
     match output_text("config", output) {
         Err(Error::Git { message, .. }) if message.is_empty() => Ok(String::new()),
@@ -1650,16 +1640,10 @@ fn server_tips(
 /// The URL `remote` names as configured, before `insteadOf`, read where its
 /// `branch.<name>` config was, and only where `ls-remote` from `dir` rewrites
 /// it to the one server git contacts from here, and that server is the same
-/// repository from any directory. `GIT_CONFIG` is left out, as `ls-remote`
-/// ignores it.
+/// repository from any directory.
 fn upstream_url(dir: Option<&Path>, remote: &str) -> Option<String> {
     let key = format!("remote.{remote}.url");
-    let configured = git_cmd(None)
-        .args(["config", "--get-all", &key])
-        .env_remove("GIT_CONFIG")
-        .output()
-        .ok()?;
-    let url = match output_text("config", configured) {
+    let url = match run(&["config", "--get-all", &key]) {
         Ok(urls) => configured_url(&urls)?.to_string(),
         Err(_) => remote.to_string(),
     };
@@ -2015,7 +1999,7 @@ pub fn worktree_add(path: &Path, branch: &str, start: Option<&str>) -> AppResult
         Ok(args)
     };
 
-    let output = Command::new("git").args(build_args()?).output()?;
+    let output = git_cmd(None).args(build_args()?).output()?;
     if output.status.success() {
         return Ok(());
     }
@@ -2028,7 +2012,7 @@ pub fn worktree_add(path: &Path, branch: &str, start: Option<&str>) -> AppResult
         let _ = worktree_prune();
         // Built again: the refused attempt may have created the branch, which a
         // second `-b` would then refuse.
-        let retry = Command::new("git").args(build_args()?).output()?;
+        let retry = git_cmd(None).args(build_args()?).output()?;
         if retry.status.success() {
             return Ok(());
         }
@@ -2087,7 +2071,7 @@ pub fn worktree_remove(path: &Path, forcing: Forcing) -> AppResult<WorktreeRemov
         args.push("--force");
     }
     args.push(path_str);
-    let output = Command::new("git").args(&args).output()?;
+    let output = git_cmd(None).args(&args).output()?;
     if output.status.success() {
         return Ok(WorktreeRemoveOutcome::Removed);
     }
@@ -2260,10 +2244,7 @@ fn clear_branch_config(dir: Option<&Path>, branch: &str) -> BranchDeleteOutcome 
     };
     to_clear.dedup();
     for key in &to_clear {
-        let _ = git_cmd(dir)
-            .args(["config", "--local", "--unset-all", key])
-            .env_remove("GIT_CONFIG")
-            .output();
+        let _ = run_in(dir, &["config", "--local", "--unset-all", key]);
     }
     let left = match local_config_keys(dir) {
         Ok(listing) => keys(listing),
@@ -2276,12 +2257,7 @@ fn clear_branch_config(dir: Option<&Path>, branch: &str) -> BranchDeleteOutcome 
 }
 
 fn local_config_keys(dir: Option<&Path>) -> AppResult<String> {
-    // `git config` refuses `--local` alongside a `GIT_CONFIG` file.
-    let output = git_cmd(dir)
-        .args(["config", "--local", "--list", "--name-only", "-z"])
-        .env_remove("GIT_CONFIG")
-        .output()?;
-    output_text("config", output)
+    run_in(dir, &["config", "--local", "--list", "--name-only", "-z"])
 }
 
 /// The branch and field of a `branch.<name>.<field>` config key, or `None` for
@@ -2431,11 +2407,11 @@ fn rev_parse(dir: Option<&Path>, refname: &str) -> AppResult<String> {
     Ok(output.trim().to_string())
 }
 
-/// Git's `local_repo_env`, less the config it passes on to a submodule.
-const REPOSITORY_VARIABLES: [&str; 13] = [
+/// Git's `local_repo_env`, less the config it passes on to a submodule and
+/// the `GIT_CONFIG` [`git_cmd`] always clears.
+const REPOSITORY_VARIABLES: [&str; 12] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
-    "GIT_CONFIG",
     "GIT_DIR",
     "GIT_GRAFT_FILE",
     "GIT_IMPLICIT_WORK_TREE",
@@ -2449,7 +2425,7 @@ const REPOSITORY_VARIABLES: [&str; 13] = [
 ];
 
 /// The [`REPOSITORY_VARIABLES`] git resolves from the cwd, not the work-tree top.
-const CWD_RELATIVE_VARIABLES: [&str; 3] = ["GIT_CONFIG", "GIT_DIR", "GIT_WORK_TREE"];
+const CWD_RELATIVE_VARIABLES: [&str; 2] = ["GIT_DIR", "GIT_WORK_TREE"];
 
 /// Where the inherited [`REPOSITORY_VARIABLES`] lead from the directory perch
 /// runs in, after any `-C`, as git resolves them.
@@ -2496,8 +2472,10 @@ pub fn record_inherited_repository() {
 }
 
 /// A `git` command rooted in `dir`, clearing inherited repository variables unless they lead there.
-fn git_cmd(dir: Option<&Path>) -> Command {
+/// `GIT_CONFIG` always goes: only `git config` reads it (ADR 0016).
+pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
     let mut cmd = Command::new("git");
+    cmd.env_remove("GIT_CONFIG");
     let Some(dir) = dir else {
         return cmd;
     };

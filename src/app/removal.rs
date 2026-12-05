@@ -1809,7 +1809,6 @@ mod tests {
     use std::collections::HashMap;
     use std::env;
     use std::fs;
-    use std::process::Command;
     use std::sync::{Mutex, PoisonError};
 
     use super::*;
@@ -1857,8 +1856,7 @@ mod tests {
     }
 
     fn run_git(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
-            .current_dir(dir)
+        let output = git::git_cmd(Some(dir))
             .args(args)
             .output()
             .expect("run git");

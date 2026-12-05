@@ -47,11 +47,14 @@ fn cwd_at(path: &Path) -> CwdGuard {
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Blinds the git `command` runs to the developer's global and system config.
+/// Blinds git to the developer's global and system config.
+const GIT_CONFIG_ISOLATION: [(&str, &str); 2] = [
+    ("GIT_CONFIG_GLOBAL", "/dev/null"),
+    ("GIT_CONFIG_NOSYSTEM", "1"),
+];
+
 fn isolate_git_config(command: &mut Command) -> &mut Command {
-    command
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
+    command.envs(GIT_CONFIG_ISOLATION)
 }
 
 fn git_command() -> Command {
@@ -5909,6 +5912,9 @@ fn perch_pty_command(dir: &Path, args: &[&str]) -> portable_pty::CommandBuilder 
     cmd.args(args);
     cmd.cwd(dir);
     cmd.env("PERCH_NO_HOOKS", "1");
+    for (name, value) in GIT_CONFIG_ISOLATION {
+        cmd.env(name, value);
+    }
     cmd
 }
 
@@ -6920,6 +6926,31 @@ fn a_proven_delete_clears_the_branchs_config_whatever_git_config_names() {
         "a later feature would inherit this upstream; stderr: {}",
         stderr_str(&output)
     );
+}
+
+#[test]
+fn a_kept_branch_stays_out_of_the_sweep_whatever_git_config_names() {
+    let (_bare, work) = setup();
+    push_topic_branch(work.path(), "develop");
+    squash_merge_upstream(work.path(), "develop");
+    push_topic_branch(work.path(), "feature");
+    squash_merge_upstream(work.path(), "feature");
+    git(work.path(), &["config", "--add", "perch.keep", "develop"]);
+    git(work.path(), &["branch", "dest", "main"]);
+    let config = work.path().join("other.cfg");
+    fs::write(&config, "").unwrap();
+    let mut cmd = perch_pty_command(work.path(), &["dest"]);
+    cmd.env("GIT_CONFIG", &config);
+
+    let mut session = PtySession::spawn(cmd);
+    session.wait_for("[ ] feature");
+    session.send(b"\x1b[C");
+    session.wait_for("[x] feature");
+    session.send(b"\r");
+    let text = String::from_utf8_lossy_owned(session.finish());
+
+    assert!(!text.contains("develop"), "develop is kept: {text}");
+    assert!(local_branch_exists(work.path(), "develop"));
 }
 
 /// A branch name may contain dots, and git reads a config name by its first and

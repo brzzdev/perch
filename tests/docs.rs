@@ -12,16 +12,14 @@ fn repo_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn is_markdown(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext == MARKDOWN_EXTENSION)
-}
-
 fn markdown_files() -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = fs::read_dir(repo_root())
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .filter(|path| is_markdown(path))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == MARKDOWN_EXTENSION)
+        })
         .collect();
     files.extend(files_with_extension(
         &repo_root().join("docs"),

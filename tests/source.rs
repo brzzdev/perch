@@ -7,7 +7,6 @@ use common::files_with_extension;
 
 const GIT_SPAWN: &str = r#"Command::new("git")"#;
 const GIT_CMD_SIGNATURE: &str = "fn git_cmd(";
-const RUST_EXTENSION: &str = "rs";
 
 /// `git_cmd` drops `GIT_CONFIG`, so a `git` started any other way could read
 /// config git itself never acts on (ADR 0016).
@@ -16,7 +15,7 @@ fn every_git_perch_starts_goes_through_git_cmd() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut outside = Vec::new();
     let mut inside = 0;
-    for file in files_with_extension(&root.join("src"), RUST_EXTENSION) {
+    for file in files_with_extension(&root.join("src"), "rs") {
         let text = fs::read_to_string(&file).unwrap();
         let mut previous = "";
         for (index, line) in text.lines().enumerate() {

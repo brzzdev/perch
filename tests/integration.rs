@@ -6246,9 +6246,8 @@ fn wt_into_an_existing_worktree_clones_nothing() {
     assert!(!existing.join("target").exists());
 }
 
-/// Without the hook, `perch wt <branch>` could announce a creation and then
-/// silently remove a different worktree; and cleanup removes synchronously,
-/// outside the reclamation worker, so it prunes on its own.
+/// Cleanup removes synchronously, outside the reclamation worker, so it fires
+/// the hook and prunes on its own.
 #[test]
 fn a_stale_branch_taking_its_worktree_fires_the_removal_hook_and_prunes() {
     let (_bare, parent, work) = setup_with_parent();

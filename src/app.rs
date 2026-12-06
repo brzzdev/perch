@@ -947,19 +947,15 @@ mod tests {
     }
 
     #[test]
-    fn an_ordinary_branch_is_named_to_perch_bare() {
-        assert_eq!(go_there_argument("feature"), "feature");
-    }
-
-    #[test]
     fn a_branch_named_after_a_command_word_is_escaped_past_the_dispatcher() {
-        assert_eq!(go_there_argument("br"), "-- br");
-        assert_eq!(go_there_argument("wt"), "-- wt");
-        assert_eq!(go_there_argument("shell"), "-- shell");
-    }
-
-    #[test]
-    fn an_escaped_branch_is_still_shell_quoted() {
-        assert_eq!(go_there_argument("a b"), "'a b'");
+        for (branch, argument) in [
+            ("feature", "feature"),
+            ("br", "-- br"),
+            ("wt", "-- wt"),
+            ("shell", "-- shell"),
+            ("a b", "'a b'"),
+        ] {
+            assert_eq!(go_there_argument(branch), argument, "{branch:?}");
+        }
     }
 }

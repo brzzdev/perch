@@ -2547,7 +2547,8 @@ fn output_text(command: &str, output: Output) -> AppResult<String> {
 mod tests {
     use super::{
         Anchor, Ground, RECURSION_KEYS, StaleBranch, Unmerged, branch_refs, is_lost_ref_lock_error,
-        names_one_repository, recursion_switched_off, stale_from, stays_inside, unmerged_from,
+        names_one_repository, parse_track, recursion_switched_off, stale_from, stays_inside,
+        unmerged_from,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -2949,6 +2950,18 @@ mod tests {
         assert_eq!(configured_url("a\nb\n"), Some("a"));
         assert_eq!(configured_url("a\n\nb\nc\n"), Some("b"));
         assert_eq!(configured_url("a\n\n"), None);
+    }
+
+    #[test]
+    fn parse_track_reads_gits_ahead_and_behind_counts() {
+        for (track, counts) in [
+            ("ahead 3, behind 1", (3, 1)),
+            ("behind 2", (0, 2)),
+            ("", (0, 0)),
+            ("gone", (0, 0)),
+        ] {
+            assert_eq!(parse_track(track), counts, "{track:?}");
+        }
     }
 
     #[test]

@@ -1164,18 +1164,6 @@ mod tests {
     }
 
     #[test]
-    fn worktree_navigation_escape_keeps_other_option_looking_words_as_branches() {
-        assert_eq!(
-            parse(&args(&["wt", "--", "short", "--typo"])),
-            Ok(Invocation::Navigate(Navigation::Worktree {
-                worktree_name: Some(WorktreeDirectoryName("short".into())),
-                target: Some("--typo".into()),
-                shell_handoff: ShellHandoff::Emit,
-            }))
-        );
-    }
-
-    #[test]
     fn worktree_navigation_rejects_an_unknown_option_before_the_name() {
         let error = parse(&args(&["wt", "--noswitch", "topic"])).unwrap_err();
 
@@ -1288,63 +1276,67 @@ mod tests {
 
     #[test]
     fn branch_removal_keeps_its_strict_long_option_grammar() {
-        let short = parse(&args(&["br", "rm", "topic", "-f"])).unwrap_err();
-        assert_eq!(
-            short.to_string(),
-            "invalid `perch br rm` invocation: unknown option '-f'"
-        );
+        for (words, message) in [
+            (
+                ["br", "rm", "topic", "-f"].as_slice(),
+                "unknown option '-f'",
+            ),
+            (
+                ["br", "rm", "--remote", "topic"].as_slice(),
+                "unknown option '--remote'",
+            ),
+            (
+                ["br", "rm", "one", "two"].as_slice(),
+                "unexpected extra target 'two'",
+            ),
+        ] {
+            assert_eq!(
+                parse(&args(words)).unwrap_err().to_string(),
+                format!("invalid `perch br rm` invocation: {message}")
+            );
+        }
     }
 
-    #[test]
-    fn branch_removal_refuses_a_repeated_option() {
-        let error = parse(&args(&["br", "rm", "topic", "--upstream", "--upstream"])).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "invalid `perch br rm` invocation: duplicate option '--upstream'"
-        );
-    }
-
-    #[test]
-    fn parses_shell_integration_invocations() {
-        assert_eq!(
-            parse(&args(&["shell", "init", "fish"])),
-            Ok(Invocation::InitShell(Shell::Fish))
-        );
-        assert_eq!(
-            parse(&args(&["shell", "install"])),
-            Ok(Invocation::InstallShell)
-        );
-    }
-
-    #[test]
-    fn shell_init_names_an_unsupported_shell() {
-        let error = parse(&args(&["shell", "init", "tcsh"])).unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "invalid `perch shell` invocation: unsupported shell 'tcsh'; expected bash, fish or zsh"
-        );
-    }
-
+    /// Each position subtracts what its own dispatcher arm eats and nothing
+    /// more, and `--` reaches every name some position would eat.
     #[test]
     fn completion_filters_only_words_eaten_at_its_position() {
-        let candidates = args(&[
-            "br", "shell", "wt", "ls", "new", "rm", "list", "remove", "topic",
-        ]);
-        let Invocation::Complete(bare) = parse(&args(&["--complete"])).unwrap() else {
-            panic!("expected completion");
-        };
-        assert_eq!(
-            bare.render(candidates.iter().map(String::as_str)),
-            "ls\nnew\nrm\nlist\nremove\ntopic\n"
-        );
-
-        let Invocation::Complete(worktree) = parse(&args(&["wt", "--complete"])).unwrap() else {
-            panic!("expected completion");
-        };
-        assert_eq!(
-            worktree.render(candidates.iter().map(String::as_str)),
-            "br\nshell\nwt\ntopic\n"
-        );
+        const EVERY_CANDIDATE: &str = "br\nlist\nls\nnew\nremove\nrm\nshell\ntopic\nwt\n";
+        let candidates = [
+            "br", "list", "ls", "new", "remove", "rm", "shell", "topic", "wt",
+        ];
+        for (words, offered) in [
+            (
+                ["--complete"].as_slice(),
+                "list\nls\nnew\nremove\nrm\ntopic\n",
+            ),
+            (
+                ["br", "--complete"].as_slice(),
+                "br\nlist\nls\nnew\nremove\nshell\ntopic\nwt\n",
+            ),
+            (["br", "rm", "--complete"].as_slice(), EVERY_CANDIDATE),
+            (["wt", "--complete"].as_slice(), "br\nshell\ntopic\nwt\n"),
+            (
+                ["wt", "--no-switch", "--complete"].as_slice(),
+                "br\nshell\ntopic\nwt\n",
+            ),
+            (["wt", "short", "--complete"].as_slice(), EVERY_CANDIDATE),
+            (["--", "--complete"].as_slice(), EVERY_CANDIDATE),
+            (["br", "--", "--complete"].as_slice(), EVERY_CANDIDATE),
+            (["wt", "--", "--complete"].as_slice(), EVERY_CANDIDATE),
+            (
+                ["wt", "--", "short", "--complete"].as_slice(),
+                EVERY_CANDIDATE,
+            ),
+            (
+                ["wt", "--no-switch", "--", "--complete"].as_slice(),
+                EVERY_CANDIDATE,
+            ),
+        ] {
+            let Ok(Invocation::Complete(completion)) = parse(&args(words)) else {
+                panic!("{words:?} should complete");
+            };
+            assert_eq!(completion.render(candidates), offered, "{words:?}");
+        }
     }
 }

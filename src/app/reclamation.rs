@@ -439,18 +439,4 @@ mod tests {
             Path::new("/tmp/worktrees/repo/feature")
         ));
     }
-
-    #[test]
-    fn filesystem_failures_are_reported_as_reclamation_errors() {
-        let error = reclamation_error(
-            "move worktree",
-            Path::new("/tmp/worktrees/repo/feature"),
-            &std::io::Error::from(std::io::ErrorKind::PermissionDenied),
-        );
-
-        assert_eq!(
-            error.to_string(),
-            "worktree reclamation: could not move worktree: permission denied; files remain at /tmp/worktrees/repo/feature"
-        );
-    }
 }

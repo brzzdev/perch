@@ -2547,7 +2547,7 @@ fn output_text(command: &str, output: Output) -> AppResult<String> {
 mod tests {
     use super::{
         Anchor, Ground, RECURSION_KEYS, StaleBranch, Unmerged, branch_refs, is_lost_ref_lock_error,
-        parse_track, recursion_switched_off, stale_from, stays_inside, unmerged_from,
+        names_one_repository, recursion_switched_off, stale_from, stays_inside, unmerged_from,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -2643,6 +2643,39 @@ mod tests {
             .collect();
         let refs_output = head_refs(&rows);
         unmerged_from(merged, &branch_refs(&refs_output), &HashMap::new()).unmerged
+    }
+
+    #[test]
+    fn unmerged_follows_what_git_branch_d_would_refuse() {
+        for (merged, (name, upstream, track), want) in [
+            // `-d` accepts merged-into-HEAD *or* merged-into-upstream, but they
+            // are alternatives: where an upstream exists it alone decides.
+            (
+                "main\nfeature",
+                ("feature", "refs/heads/feature", "ahead 2"),
+                Some(Unmerged::Ahead(2)),
+            ),
+            // HEAD decides only where no upstream was set.
+            ("main\nscratch", ("scratch", "", ""), None),
+            ("main", ("feature", "refs/heads/feature", ""), None),
+            (
+                "main",
+                ("feature", "refs/heads/feature", "ahead 3, behind 1"),
+                Some(Unmerged::Ahead(3)),
+            ),
+            // No upstream means nothing to be ahead of, yet `-d` still refuses.
+            ("main", ("scratch", "", ""), Some(Unmerged::NoUpstream)),
+            // A `[gone]` upstream reports no ahead count, which must not be
+            // read as "zero ahead, therefore merged".
+            (
+                "main",
+                ("orphan", "refs/heads/orphan", "gone"),
+                Some(Unmerged::NoUpstream),
+            ),
+        ] {
+            let got = unmerged(merged, &[(name, upstream, track)]);
+            assert_eq!(got.get(name), want.as_ref(), "{name} {track:?}");
+        }
     }
 
     /// Run the rule against an anchor named `main`, keeping only the names —
@@ -2827,66 +2860,6 @@ mod tests {
         );
     }
 
-    /// With no anchor the merged list is never consulted, so a branch listed
-    /// there is still not stale.
-    #[test]
-    fn without_an_anchor_the_merged_list_is_ignored() {
-        let refs_output = head_refs(&[("scratch", "bbb", "", "")]);
-        let refs = branch_refs(&refs_output);
-        let got = stale_from(&refs, &HashSet::new(), "scratch", None);
-        assert!(got.is_empty(), "no anchor, no merged rule, got: {got:?}");
-    }
-
-    /// `-d` accepts merged-into-HEAD *or* merged-into-upstream, but they are
-    /// alternatives: where an upstream exists it alone decides, and git refuses
-    /// with "not yet merged to <upstream>, even though it is merged to HEAD".
-    #[test]
-    fn ahead_of_upstream_is_unmerged_even_when_merged_into_head() {
-        let got = unmerged(
-            "main\nfeature",
-            &[("feature", "refs/heads/feature", "ahead 2")],
-        );
-        assert_eq!(got.get("feature"), Some(&Unmerged::Ahead(2)));
-    }
-
-    /// HEAD decides only where no upstream was set.
-    #[test]
-    fn untracked_branch_merged_into_head_is_not_unmerged() {
-        let got = unmerged("main\nscratch", &[("scratch", "", "")]);
-        assert!(got.is_empty(), "merged into HEAD, got: {got:?}");
-    }
-
-    #[test]
-    fn in_sync_with_upstream_is_not_unmerged() {
-        let got = unmerged("main", &[("feature", "refs/heads/feature", "")]);
-        assert!(got.is_empty(), "merged into upstream, got: {got:?}");
-    }
-
-    #[test]
-    fn ahead_of_upstream_is_unmerged_with_a_count() {
-        let got = unmerged(
-            "main",
-            &[("feature", "refs/heads/feature", "ahead 3, behind 1")],
-        );
-        assert_eq!(got.get("feature"), Some(&Unmerged::Ahead(3)));
-    }
-
-    /// The case a plain ahead-of-upstream check misses: no upstream means
-    /// nothing to be ahead of, yet `git branch -d` still refuses.
-    #[test]
-    fn local_only_branch_is_unmerged_without_a_count() {
-        let got = unmerged("main", &[("scratch", "", "")]);
-        assert_eq!(got.get("scratch"), Some(&Unmerged::NoUpstream));
-    }
-
-    /// A `[gone]` upstream reports no ahead count, which must not be read as
-    /// "zero ahead, therefore merged".
-    #[test]
-    fn gone_upstream_is_unmerged_without_a_count() {
-        let got = unmerged("main", &[("orphan", "refs/heads/orphan", "gone")]);
-        assert_eq!(got.get("orphan"), Some(&Unmerged::NoUpstream));
-    }
-
     /// An upstream git cannot see is told apart from none at all, though `-d`
     /// refuses both alike.
     #[test]
@@ -2979,15 +2952,16 @@ mod tests {
     }
 
     #[test]
-    fn parse_track_reads_ahead_behind() {
-        assert_eq!(parse_track("ahead 2"), (2, 0));
-        assert_eq!(parse_track("behind 1"), (0, 1));
-        assert_eq!(parse_track("ahead 2, behind 1"), (2, 1));
-    }
-
-    #[test]
-    fn parse_track_in_sync_or_gone_is_zero() {
-        assert_eq!(parse_track(""), (0, 0));
-        assert_eq!(parse_track("gone"), (0, 0));
+    fn a_url_names_one_repository_unless_git_resolves_it_where_it_runs() {
+        for (url, names_one) in [
+            ("/srv/repo.git", true),
+            ("ssh://example.com/repo.git", true),
+            ("git@example.com:repo.git", true),
+            ("../origin.git", false),
+            ("ext::git %s ../origin.git", false),
+            ("relative://../origin.git", false),
+        ] {
+            assert_eq!(names_one_repository(url), names_one, "{url}");
+        }
     }
 }

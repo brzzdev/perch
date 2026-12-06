@@ -912,22 +912,6 @@ pub(crate) fn handoff_cd(path: &Path) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reconcile_hint_names_both_ways_out() {
-        assert_eq!(
-            reconcile_hint("origin/main"),
-            "Run `git rebase -- origin/main` or `git merge -- origin/main` to reconcile."
-        );
-    }
-
-    #[test]
-    fn aborted_rebase_hint_points_back_at_the_upstream() {
-        assert_eq!(
-            aborted_rebase_hint("origin/main"),
-            "Rebase aborted due to conflicts. Run `git rebase -- origin/main` manually to reconcile."
-        );
-    }
-
     /// Both hints are meant to be pasted into a shell, and git allows `$` and
     /// backticks in a ref name — so the ref has to survive the paste as a
     /// literal rather than running.

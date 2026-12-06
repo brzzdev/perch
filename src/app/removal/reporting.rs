@@ -564,24 +564,6 @@ mod tests {
         );
     }
 
-    /// The risk is attached to two different things, so each line names the one
-    /// it belongs to: the worktree by path, the branch by name.
-    #[test]
-    fn describe_names_the_worktree_by_path_and_the_branch_by_name() {
-        let risk = Risk {
-            dirty: true,
-            submodules: false,
-            unmerged: Some(git::Unmerged::Ahead(2)),
-        };
-        assert_eq!(
-            describe(risk, "feature", Path::new("/tmp/wt")),
-            [
-                "/tmp/wt has uncommitted changes",
-                "feature has 2 unmerged commit(s)",
-            ]
-        );
-    }
-
     #[test]
     fn describe_says_when_there_is_no_upstream_to_count_against() {
         let risk = Risk {

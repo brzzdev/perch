@@ -2655,9 +2655,9 @@ mod tests {
                 ("feature", "refs/heads/feature", "ahead 2"),
                 Some(Unmerged::Ahead(2)),
             ),
+            ("main", ("feature", "refs/heads/feature", ""), None),
             // HEAD decides only where no upstream was set.
             ("main\nscratch", ("scratch", "", ""), None),
-            ("main", ("feature", "refs/heads/feature", ""), None),
             (
                 "main",
                 ("feature", "refs/heads/feature", "ahead 3, behind 1"),

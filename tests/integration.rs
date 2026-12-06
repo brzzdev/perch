@@ -2002,7 +2002,6 @@ fn wt_still_fetches_a_worktree_whose_origin_resolves_from_where_it_runs() {
         for (key, value) in config {
             git(&work, &["config", key, value]);
         }
-        git(&work, &["config", "protocol.ext.allow", "always"]);
         // An ssh of the user's own in each worktree, serving the repository
         // its relative path reaches from there. Ignored, so the worktrees stay
         // clean.
@@ -3267,7 +3266,10 @@ fn br_rm_upstream_refuses_a_branch_without_its_own_upstream_before_local_deletio
 
         assert!(!output.status.success(), "{tracked:?}");
         assert!(local_branch_exists(work.path(), "feature"), "{tracked:?}");
-        assert!(remote_branch_tip(work.path(), "origin", "main").is_some());
+        assert!(
+            remote_branch_tip(work.path(), "origin", "main").is_some(),
+            "{tracked:?}"
+        );
         assert!(
             stderr_str(&output).contains("no explicit same-named upstream"),
             "{tracked:?}: {}",
@@ -3327,7 +3329,6 @@ fn br_rm_force_without_upstream_leaves_the_remote_branch_alone() {
     assert!(remote_branch_tip(work.path(), "origin", "feature").is_some());
 }
 
-/// The named confirmation defaults off unless `--upstream` asked for it.
 #[test]
 fn br_rm_named_upstream_confirmation_defaults_to_what_was_asked() {
     for (args, report, upstream_survives) in [
@@ -6245,13 +6246,9 @@ fn wt_into_an_existing_worktree_clones_nothing() {
     assert!(!existing.join("target").exists());
 }
 
-/// A stale branch held by a worktree takes that worktree with it, which is as
-/// much a removal as `wt rm` is — so the hook fires there too. Without it,
-/// `perch wt <branch>` could announce a creation and then silently destroy
-/// a different worktree in the same breath. Cleanup removes the worktree
-/// synchronously rather than through the reclamation worker, so this is the
-/// other path that has to prune. The prompt is interactive, so this drives it
-/// over a real pty.
+/// Without the hook, `perch wt <branch>` could announce a creation and then
+/// silently remove a different worktree; and cleanup removes synchronously,
+/// outside the reclamation worker, so it prunes on its own.
 #[test]
 fn a_stale_branch_taking_its_worktree_fires_the_removal_hook_and_prunes() {
     let (_bare, parent, work) = setup_with_parent();
@@ -6513,9 +6510,8 @@ fn br_rm_deletes_a_branch_whose_merge_would_add_nothing() {
 
 #[test]
 fn the_wt_rm_picker_draws_no_marker_where_a_merge_would_add_nothing() {
-    let landing = LANDED_AND_EDITED_AROUND[0];
     let (_bare, parent, work) = setup_with_parent();
-    land_two_edits(&work, landing);
+    land_two_edits(&work, Landing::RebaseMergeThenEdit);
     let path = parent.path().join("worktrees").join("repo").join("feature");
     git(
         &work,
@@ -6530,12 +6526,9 @@ fn the_wt_rm_picker_draws_no_marker_where_a_merge_would_add_nothing() {
         || {},
     ));
 
-    assert!(!text.contains('↑'), "{landing:?}: {text}");
-    assert!(
-        !path.exists(),
-        "{landing:?}: worktree dir should be removed"
-    );
-    assert!(!local_branch_exists(&work, "feature"), "{landing:?}");
+    assert!(!text.contains('↑'), "{text}");
+    assert!(!path.exists(), "worktree dir should be removed");
+    assert!(!local_branch_exists(&work, "feature"));
 }
 
 /// Merging a branch whose second commit never landed adds that commit's hunk.
@@ -6818,7 +6811,7 @@ fn add_option_shaped_branch(work: &Path) -> (TempDir, OsString) {
 
 #[test]
 fn a_request_head_git_would_read_as_an_option_is_refused() {
-    for verb in ["wt", "br"] {
+    for verb in ["br", "wt"] {
         let (_bare, parent, work) = setup_with_parent();
         let (_bin, path) = add_option_shaped_branch(&work);
 
@@ -6930,7 +6923,7 @@ fn wt_pr_surfaces_the_forges_own_error() {
 /// it would become a fresh branch off the default.
 #[test]
 fn a_request_whose_head_is_gone_creates_nothing() {
-    for verb in ["wt", "br"] {
+    for verb in ["br", "wt"] {
         let (bare, parent, work) = setup_with_parent();
         let (_bin, path) = forge_path("gh", &view_query("pr", bare.path(), 7), "false feat/x");
 

@@ -692,26 +692,29 @@ mod tests {
         assert!(worktree_path(root.path(), "other/x").is_ok());
     }
 
-    /// A nested branch name gives a directory named after its last segment
-    /// alone, so the two names differ and both have to answer — this is the gap
-    /// the awk in the completions had, offering only one of them.
     #[test]
     fn a_worktree_answers_to_its_branch_and_to_its_directory() {
-        let w = worktree(Some("feat/login"), "/tmp/worktrees/repo/feat/login");
-        assert_eq!(
-            removal::worktree_names(w.branch.as_deref(), &w.path).collect::<Vec<_>>(),
-            ["feat/login", "login"]
-        );
-    }
-
-    /// A detached or missing worktree has no branch, which is exactly when the
-    /// directory name is the only handle on it.
-    #[test]
-    fn a_branchless_worktree_answers_only_to_its_directory() {
-        let w = worktree(None, "/tmp/worktrees/repo/detached");
-        assert_eq!(
-            removal::worktree_names(w.branch.as_deref(), &w.path).collect::<Vec<_>>(),
-            ["detached"]
-        );
+        for (branch, path, names) in [
+            // A nested branch gives a directory named after its last segment
+            // alone, so both names have to answer.
+            (
+                Some("feat/login"),
+                "/tmp/worktrees/repo/feat/login",
+                ["feat/login", "login"].as_slice(),
+            ),
+            // Without a branch, the directory name is the only handle.
+            (
+                None,
+                "/tmp/worktrees/repo/detached",
+                ["detached"].as_slice(),
+            ),
+        ] {
+            let w = worktree(branch, path);
+            assert_eq!(
+                removal::worktree_names(w.branch.as_deref(), &w.path).collect::<Vec<_>>(),
+                names,
+                "{path}"
+            );
+        }
     }
 }

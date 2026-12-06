@@ -931,23 +931,19 @@ mod tests {
     }
 
     #[test]
-    fn shell_quote_leaves_an_ordinary_branch_name_bare() {
-        assert_eq!(shell_quote("feature/login-2"), "feature/login-2");
-    }
-
-    #[test]
-    fn shell_quote_wraps_anything_a_shell_would_interpret() {
-        assert_eq!(shell_quote("topic;ls"), "'topic;ls'");
-        assert_eq!(shell_quote("topic&&ls"), "'topic&&ls'");
-        assert_eq!(shell_quote("a b"), "'a b'");
-        assert_eq!(shell_quote(""), "''");
-    }
-
-    /// A single quote can't be escaped inside single quotes, so it has to close
-    /// the quoting, contribute an escaped `'`, and reopen.
-    #[test]
-    fn shell_quote_handles_a_quote_in_the_name() {
-        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+    fn shell_quote_wraps_only_what_a_shell_would_interpret() {
+        for (word, quoted) in [
+            ("feature/login-2", "feature/login-2"),
+            ("topic;ls", "'topic;ls'"),
+            ("topic&&ls", "'topic&&ls'"),
+            ("a b", "'a b'"),
+            ("", "''"),
+            // A single quote can't be escaped inside single quotes, so it has
+            // to close the quoting, contribute an escaped `'`, and reopen.
+            ("it's", r"'it'\''s'"),
+        ] {
+            assert_eq!(shell_quote(word), quoted, "{word:?}");
+        }
     }
 
     #[test]

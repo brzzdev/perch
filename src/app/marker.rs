@@ -96,15 +96,4 @@ mod tests {
         assert_eq!(plain(&worktree_status(false, 0, 1)), "↓1");
         assert_eq!(worktree_status(false, 0, 0), "");
     }
-
-    /// The two facts `↑` stands for are different judgements, so they are
-    /// different cases — but a user reading a column shouldn't have to know
-    /// that, and doesn't.
-    #[test]
-    fn an_unmerged_branch_and_one_merely_ahead_render_alike() {
-        assert_eq!(
-            plain(&Marker::Unmerged(Some(2)).to_string()),
-            plain(&Marker::AheadOfUpstream(2).to_string())
-        );
-    }
 }

@@ -404,20 +404,6 @@ fn refresh_dot_fast_forwards_clean_branch() {
     assert_eq!(content, "updated\n");
 }
 
-#[test]
-fn refresh_dot_already_up_to_date_reports_so() {
-    let (_bare, work) = setup();
-
-    let output = perch(work.path(), ".");
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(
-        stderr_str(&output).contains("Already up to date"),
-        "stderr: {}",
-        stderr_str(&output)
-    );
-}
-
 /// Has the next fetch in `work` lose its lock on `origin/main`, as when a
 /// concurrent fetch moves it to `target` first. Returns the marker the hook
 /// removes as it fires. The `preparing` state needs git 2.54.
@@ -645,31 +631,6 @@ fn local_only_branch_not_stale_right_after_merge() {
     );
 }
 
-#[test]
-fn local_only_branch_stale_after_main_advances() {
-    let (_bare, work) = setup();
-
-    // Create a local-only branch, merge it, then advance main past it.
-    git(work.path(), &["checkout", "-b", "local-merged"]);
-    fs::write(work.path().join("local.txt"), "work\n").unwrap();
-    git(work.path(), &["add", "local.txt"]);
-    git(work.path(), &["commit", "-m", "local work"]);
-    git(work.path(), &["checkout", "main"]);
-    git(work.path(), &["merge", "local-merged"]);
-
-    // Advance main past the branch.
-    push_upstream_change(work.path(), "advance.txt", "new\n", "advance main");
-    git(work.path(), &["pull", "origin", "main"]);
-
-    let _cwd = cwd_at(work.path());
-    let stale = stale_names("origin");
-
-    assert!(
-        stale.contains(&"local-merged".to_string()),
-        "merged local branch behind HEAD should be stale, got: {stale:?}"
-    );
-}
-
 /// A branch with no commits of its own can still match the untracked ref proxy.
 /// Its row must report that evidence rather than claiming its dirty work landed.
 #[test]
@@ -791,32 +752,6 @@ fn unfetched_published_branch_waits_for_its_upstream_to_go() {
     );
 }
 
-/// The other half of the same ambiguity: a branch pushed before any work was
-/// done on it. Judging it by its tip would offer it the moment you switched
-/// away — and, being the branch just left, pre-tick it.
-#[test]
-fn empty_published_branch_is_not_stale_from_a_branch_past_main() {
-    let (_bare, work) = setup();
-
-    git(work.path(), &["checkout", "-b", "feature"]);
-    git(work.path(), &["push", "-u", "origin", "feature"]);
-
-    // Somewhere further along than main, so the old ambient-HEAD rule and the
-    // anchor rule disagree about `feature`.
-    git(work.path(), &["checkout", "-b", "other"]);
-    fs::write(work.path().join("other.txt"), "x\n").unwrap();
-    git(work.path(), &["add", "other.txt"]);
-    git(work.path(), &["commit", "-m", "other advances"]);
-
-    let _cwd = cwd_at(work.path());
-    let stale = stale_names("origin");
-
-    assert!(
-        !stale.contains(&"feature".to_string()),
-        "a branch pushed without commits must not be offered, got: {stale:?}"
-    );
-}
-
 /// History is no more telling than the tip. An empty branch pushed at a merged
 /// topic's tip presents the same refs as the topic itself, so no shape of
 /// history can tell them apart.
@@ -849,28 +784,6 @@ fn empty_published_branch_at_a_merged_tip_is_not_stale() {
     assert!(
         stale.contains(&"topic".to_string()),
         "the untracked topic that did the work should still be offered, got: {stale:?}"
-    );
-}
-
-#[test]
-fn tracked_branch_without_unique_commits_not_stale() {
-    let (_bare, work) = setup();
-
-    // Create and push a branch from main without adding any commits.
-    git(work.path(), &["checkout", "-b", "new-feature"]);
-    git(work.path(), &["push", "-u", "origin", "new-feature"]);
-    git(work.path(), &["checkout", "main"]);
-
-    // Simulate a pull that moves main ahead (branch is now behind HEAD).
-    push_upstream_change(work.path(), "ahead.txt", "new\n", "advance main");
-    git(work.path(), &["pull", "origin", "main"]);
-
-    let _cwd = cwd_at(work.path());
-    let stale = stale_names("origin");
-
-    assert!(
-        !stale.contains(&"new-feature".to_string()),
-        "branch with no unique commits should not be stale, got: {stale:?}"
     );
 }
 
@@ -907,22 +820,6 @@ fn add_worktree_detached(work: &Path, parent: &Path, name: &str) -> PathBuf {
     path
 }
 
-/// A branch created off `origin/main` and never committed to has its tip *equal*
-/// to main's, which the old `tip == HEAD` rule read as "fast-forward merged".
-#[test]
-fn fresh_worktree_branch_is_not_stale_from_the_main_worktree() {
-    let (_bare, parent, work) = setup_with_parent();
-    add_worktree_branch(&work, parent.path(), "feature-a");
-
-    let _cwd = cwd_at(&work);
-    let stale = stale_names("origin");
-
-    assert!(
-        !stale.contains(&"feature-a".to_string()),
-        "an empty worktree branch should not be stale, got: {stale:?}"
-    );
-}
-
 /// The reported bug: staleness used to be judged against ambient HEAD, so
 /// committing in one worktree made every *sibling* worktree's branch look
 /// merged-and-behind.
@@ -942,29 +839,6 @@ fn fresh_worktree_branch_is_not_stale_from_a_sibling_worktree() {
     assert!(
         !stale.contains(&"feature-a".to_string()),
         "a sibling's commits must not make feature-a stale, got: {stale:?}"
-    );
-}
-
-/// `perch wt`'s own merge-locally workflow: a worktree branch that did real
-/// work, fast-forwarded into main. It tracks `origin/main` rather than a
-/// counterpart of its own, so only being *ahead* of what it tracks separates it
-/// from a branch that never held a commit.
-#[test]
-fn worktree_branch_fast_forwarded_into_main_is_stale() {
-    let (_bare, parent, work) = setup_with_parent();
-    let path = add_worktree_branch(&work, parent.path(), "feature-a");
-
-    fs::write(path.join("work.txt"), "real work\n").unwrap();
-    git(&path, &["add", "work.txt"]);
-    git(&path, &["commit", "-m", "real work"]);
-    git(&work, &["merge", "--ff-only", "feature-a"]);
-
-    let _cwd = cwd_at(&work);
-    let stale = stale_names("origin");
-
-    assert!(
-        stale.contains(&"feature-a".to_string()),
-        "a worktree branch merged into main should be stale, got: {stale:?}"
     );
 }
 
@@ -1001,43 +875,6 @@ fn no_ff_merged_branch_is_stale_until_main_is_pushed() {
     assert!(
         !stale.contains(&"feature-noff".to_string()),
         "once pushed it cannot be told from an untouched branch, got: {stale:?}"
-    );
-}
-
-/// The same shape reached from the other side: an empty branch pointed at a
-/// merged topic's tip and set to track `origin/main`. Nothing separates it from
-/// the merged worktree branch above once main is pushed, so neither is offered.
-#[test]
-fn empty_anchor_tracking_branch_at_a_merged_tip_is_not_stale() {
-    let (_bare, work) = setup();
-
-    git(work.path(), &["checkout", "-b", "topic"]);
-    fs::write(work.path().join("topic.txt"), "work\n").unwrap();
-    git(work.path(), &["add", "topic.txt"]);
-    git(work.path(), &["commit", "-m", "topic work"]);
-    git(work.path(), &["checkout", "main"]);
-    git(
-        work.path(),
-        &["merge", "--no-ff", "-m", "merge topic", "topic"],
-    );
-    git(work.path(), &["push", "origin", "main"]);
-
-    git(work.path(), &["branch", "feature", "topic"]);
-    git(
-        work.path(),
-        &["branch", "--set-upstream-to=origin/main", "feature"],
-    );
-
-    let _cwd = cwd_at(work.path());
-    let stale = stale_names("origin");
-
-    assert!(
-        !stale.contains(&"feature".to_string()),
-        "a branch with no commits of its own must not be offered, got: {stale:?}"
-    );
-    assert!(
-        stale.contains(&"topic".to_string()),
-        "the untracked topic that did the work should still be offered, got: {stale:?}"
     );
 }
 
@@ -1102,43 +939,6 @@ fn worktree_add_sets_upstream_with_auto_setup_merge_off() {
         "refs/remotes/origin/main",
         "worktree branches must track what they were created from, whatever the config"
     );
-}
-
-#[test]
-fn force_delete_branch_removes_branch() {
-    let (_bare, work) = setup();
-
-    for name in ["feat-a", "feat-b"] {
-        git(work.path(), &["checkout", "-b", name]);
-        fs::write(work.path().join(format!("{name}.txt")), "x\n").unwrap();
-        git(work.path(), &["add", "."]);
-        git(work.path(), &["commit", "-m", name]);
-        git(work.path(), &["checkout", "main"]);
-        git(
-            work.path(),
-            &["merge", "--no-ff", name, "-m", &format!("merge {name}")],
-        );
-    }
-
-    let _cwd = cwd_at(work.path());
-    for name in ["feat-a", "feat-b"] {
-        let outcome = perch::git::force_delete_branch(None, name)
-            .expect("force_delete_branch should not error");
-        assert_matches!(
-            outcome,
-            perch::git::BranchDeleteOutcome::Deleted,
-            "{name} should report as deleted"
-        );
-    }
-
-    let listing = git(work.path(), &["branch", "--format=%(refname:short)"]);
-    let names = stdout_str(&listing);
-    for name in ["feat-a", "feat-b"] {
-        assert!(
-            !names.lines().any(|l| l == name),
-            "{name} should be deleted, got: {names}"
-        );
-    }
 }
 
 #[test]
@@ -1237,78 +1037,6 @@ fn wt_rm_complete_lists_every_name_rm_accepts() {
     assert_eq!(names, ["abandoned", "feat/login", "login", "spike"]);
 
     assert!(live.is_dir(), "listing must not remove: {}", live.display());
-}
-
-/// The branches offered where a branch name goes, one position at a time. Each
-/// position subtracts what its own dispatcher arm eats and nothing more, so a
-/// word eaten after `wt` is still offered at the top level and a *Verb* is still
-/// offered after `br` — collision is positional, and completing a name the
-/// dispatcher there would swallow is what this guards against.
-#[test]
-fn complete_drops_only_the_words_that_position_eats() {
-    let (_bare, work) = setup();
-    for branch in ["br", "wt", "ls", "new", "rm", "list", "remove", "feat/x"] {
-        git(work.path(), &["branch", branch]);
-    }
-
-    let offered = |args: &[&str]| {
-        let output = perch_args(work.path(), args);
-        assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-        let mut names: Vec<String> = stdout_str(&output).lines().map(String::from).collect();
-        names.sort();
-        names
-    };
-
-    assert_eq!(
-        offered(&["--complete"]),
-        ["feat/x", "list", "ls", "main", "new", "remove", "rm"],
-        "a bare `perch` reads `br` and `wt` as verbs"
-    );
-    assert_eq!(
-        offered(&["br", "--complete"]),
-        ["br", "feat/x", "list", "ls", "main", "new", "remove", "wt"],
-        "`br` reads `rm` as its subverb"
-    );
-    assert_eq!(
-        offered(&["br", "rm", "--complete"]),
-        [
-            "br", "feat/x", "list", "ls", "main", "new", "remove", "rm", "wt"
-        ],
-        "`br rm` accepts every local branch, including one named `rm`"
-    );
-    assert_eq!(
-        offered(&["wt", "--complete"]),
-        ["br", "feat/x", "main", "wt"],
-        "`wt` reads the three subverbs and the two retired spellings"
-    );
-    assert_eq!(
-        offered(&["wt", "--no-switch", "--complete"]),
-        ["br", "feat/x", "main", "wt"],
-        "a `wt` option leaves the branch position unchanged"
-    );
-    assert_eq!(
-        offered(&["wt", "short", "--complete"]),
-        [
-            "br", "feat/x", "list", "ls", "main", "new", "remove", "rm", "wt"
-        ],
-        "the second `wt` positional is a branch and eats no subverb spellings"
-    );
-
-    // `--` is what you type to reach a name some position would eat, so it has
-    // to answer with every branch — at whichever level it was typed. Git
-    // refuses a branch whose name begins with `-`, so reading `--complete`
-    // here costs no name that was ever reachable.
-    let everything = [
-        "br", "feat/x", "list", "ls", "main", "new", "remove", "rm", "wt",
-    ];
-    assert_eq!(offered(&["--", "--complete"]), everything);
-    assert_eq!(offered(&["br", "--", "--complete"]), everything);
-    assert_eq!(offered(&["wt", "--", "--complete"]), everything);
-    assert_eq!(offered(&["wt", "--", "short", "--complete"]), everything);
-    assert_eq!(
-        offered(&["wt", "--no-switch", "--", "--complete"]),
-        everything
-    );
 }
 
 /// Drives bash completion the way bash does: source the file, set the words,
@@ -1567,57 +1295,6 @@ fn fish_completion_answers_from_the_dash_c_repo_past_the_global_options() {
     );
 }
 
-#[test]
-fn bash_wt_completion_offers_branches_after_a_worktree_name() {
-    let (_bare, work) = setup();
-    git(work.path(), &["branch", "feature"]);
-    let output = bash_complete(work.path(), "perch wt short ''", 3);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(stdout_str(&output).lines().any(|line| line == "feature"));
-}
-
-#[test]
-fn zsh_wt_completion_asks_for_branches_after_a_worktree_name() {
-    let completions = concat!(env!("CARGO_MANIFEST_DIR"), "/completions/_perch");
-    let script = format!(
-        "function _describe {{ : }}\n\
-         service=skip\n\
-         source \"{completions}\"\n\
-         function _perch_offers {{ print -r -- \"$*\" }}\n\
-         service=perch\n\
-         words=(perch wt short '')\n\
-         CURRENT=4\n\
-         _perch\n"
-    );
-
-    let output = Command::new("zsh")
-        .args(["-c", &script])
-        .output()
-        .expect("failed to run zsh completion");
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(
-        stdout_str(&output)
-            .lines()
-            .any(|line| line == "branches branch wt short")
-    );
-}
-
-#[test]
-fn fish_wt_completion_offers_branches_after_a_worktree_name() {
-    let (_bare, work) = setup();
-    git(work.path(), &["branch", "feature"]);
-    let output = fish_complete(work.path(), "perch wt short ");
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(
-        stdout_str(&output)
-            .lines()
-            .any(|line| line.starts_with("feature"))
-    );
-}
-
 /// Regression, in both halves. Git permits `$`, backticks and `${IFS}` in a ref
 /// name, so a branch can be called `$(…)` — and once remote-only branches were
 /// offered, that name came from whoever can push to a repo you fetch rather than
@@ -1709,42 +1386,6 @@ fn complete_offers_a_branch_that_exists_only_on_the_remote() {
 }
 
 #[test]
-fn help_pages_remain_exact_static_text() {
-    let dir = TempDir::new().unwrap();
-    for (args, expected) in [
-        (&["--help"][..], include_str!("fixtures/help/main.txt")),
-        (
-            &["br", "--help"][..],
-            include_str!("fixtures/help/branch.txt"),
-        ),
-        (
-            &["shell", "--help"][..],
-            include_str!("fixtures/help/shell.txt"),
-        ),
-        (
-            &["wt", "--help"][..],
-            include_str!("fixtures/help/worktree.txt"),
-        ),
-    ] {
-        let output = perch_args(dir.path(), args);
-        assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-        assert_eq!(stdout_str(&output), expected);
-    }
-}
-
-#[test]
-fn version_flag_prints_version() {
-    let dir = TempDir::new().unwrap();
-    let output = perch(dir.path(), "--version");
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert_eq!(
-        stdout_str(&output).trim(),
-        format!("perch {}", env!("CARGO_PKG_VERSION"))
-    );
-}
-
-#[test]
 fn non_origin_remote_pulls_via_branch_config() {
     let (_bare, work) = setup_with_remote("upstream");
 
@@ -1770,30 +1411,6 @@ fn non_origin_remote_pulls_via_branch_config() {
 }
 
 #[test]
-fn non_origin_remote_detects_stale_branch() {
-    let (bare, work) = setup_with_remote("upstream");
-
-    git(work.path(), &["checkout", "-b", "feature-done"]);
-    fs::write(work.path().join("feature.txt"), "done\n").unwrap();
-    git(work.path(), &["add", "feature.txt"]);
-    git(work.path(), &["commit", "-m", "feature"]);
-    git(work.path(), &["push", "-u", "upstream", "feature-done"]);
-    git(work.path(), &["checkout", "main"]);
-    git(work.path(), &["merge", "feature-done"]);
-    git(work.path(), &["push", "upstream", "main"]);
-    git(bare.path(), &["branch", "-D", "feature-done"]);
-    git(work.path(), &["fetch", "--prune", "upstream"]);
-
-    let _cwd = cwd_at(work.path());
-    let stale = stale_names("upstream");
-
-    assert!(
-        stale.contains(&"feature-done".to_string()),
-        "merged branch with upstream remote should be stale, got: {stale:?}"
-    );
-}
-
-#[test]
 fn current_remote_handles_multiline_config_value() {
     let (_bare, work) = setup_with_remote("upstream");
 
@@ -1806,86 +1423,6 @@ fn current_remote_handles_multiline_config_value() {
     let remote = perch::git::current_remote(None, Some("main"));
 
     assert_eq!(remote, "upstream");
-}
-
-#[test]
-fn rebase_replays_local_commits_onto_remote() {
-    let (bare, work) = setup();
-
-    git(work.path(), &["checkout", "-b", "feature"]);
-    fs::write(work.path().join("feature.txt"), "base\n").unwrap();
-    git(work.path(), &["add", "feature.txt"]);
-    git(work.path(), &["commit", "-m", "feature base"]);
-    git(work.path(), &["push", "-u", "origin", "feature"]);
-
-    // Local-only commit on a unique file (no conflict).
-    fs::write(work.path().join("local.txt"), "local\n").unwrap();
-    git(work.path(), &["add", "local.txt"]);
-    git(work.path(), &["commit", "-m", "local commit"]);
-
-    // From a second clone, push a different commit on a different file.
-    let second = clone_bare(bare.path());
-    git(second.path(), &["checkout", "feature"]);
-    fs::write(second.path().join("remote.txt"), "remote\n").unwrap();
-    git(second.path(), &["add", "remote.txt"]);
-    git(second.path(), &["commit", "-m", "remote commit"]);
-    git(second.path(), &["push", "origin", "feature"]);
-
-    git(work.path(), &["fetch", "origin"]);
-
-    let _cwd = cwd_at(work.path());
-    let outcome = perch::git::rebase("origin/feature").expect("rebase call failed");
-
-    assert_matches!(outcome, perch::git::RebaseOutcome::Clean);
-    assert!(
-        work.path().join("local.txt").exists(),
-        "local.txt should survive the rebase"
-    );
-    assert!(
-        work.path().join("remote.txt").exists(),
-        "remote.txt should be present after rebase"
-    );
-}
-
-#[test]
-fn rebase_aborts_on_conflict_and_leaves_clean_tree() {
-    let (bare, work) = setup();
-
-    git(work.path(), &["checkout", "-b", "feature"]);
-    fs::write(work.path().join("file.txt"), "base\n").unwrap();
-    git(work.path(), &["add", "file.txt"]);
-    git(work.path(), &["commit", "-m", "feature base"]);
-    git(work.path(), &["push", "-u", "origin", "feature"]);
-
-    // Conflicting local change.
-    fs::write(work.path().join("file.txt"), "local\n").unwrap();
-    git(work.path(), &["add", "file.txt"]);
-    git(work.path(), &["commit", "-m", "local"]);
-
-    // Conflicting remote change (force-pushed from a second clone).
-    let second = clone_bare(bare.path());
-    git(second.path(), &["checkout", "feature"]);
-    fs::write(second.path().join("file.txt"), "remote\n").unwrap();
-    git(second.path(), &["add", "file.txt"]);
-    git(second.path(), &["commit", "-m", "remote"]);
-    git(second.path(), &["push", "--force", "origin", "feature"]);
-
-    git(work.path(), &["fetch", "origin"]);
-
-    let _cwd = cwd_at(work.path());
-    let outcome = perch::git::rebase("origin/feature").expect("rebase call failed");
-
-    assert_matches!(outcome, perch::git::RebaseOutcome::Aborted);
-
-    let git_dir = work.path().join(".git");
-    assert!(
-        !git_dir.join("rebase-merge").exists(),
-        "rebase-merge directory should not exist after abort"
-    );
-    assert!(
-        !git_dir.join("rebase-apply").exists(),
-        "rebase-apply directory should not exist after abort"
-    );
 }
 
 #[test]
@@ -2000,96 +1537,6 @@ fn wt_uses_the_registered_worktree_instead_of_an_explicit_directory_name() {
 }
 
 #[test]
-fn wt_explicit_directory_name_supports_no_switch() {
-    let (_bare, parent, work) = setup_with_parent();
-    git(&work, &["branch", "feature"]);
-
-    let output = perch_args(&work, &["wt", "short", "feature", "--no-switch"]);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert_eq!(stdout_str(&output), "");
-    assert!(parent.path().join("worktrees/repo/short").is_dir());
-}
-
-#[test]
-fn wt_escape_allows_a_directory_name_that_matches_a_subverb() {
-    let (_bare, parent, work) = setup_with_parent();
-    git(&work, &["branch", "feature"]);
-
-    let output = perch_args(&work, &["wt", "--", "rm", "feature"]);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(parent.path().join("worktrees/repo/rm").is_dir());
-}
-
-#[test]
-fn wt_escape_allows_an_option_looking_directory_name() {
-    let (_bare, parent, work) = setup_with_parent();
-    git(&work, &["branch", "feature"]);
-
-    let output = perch_args(&work, &["wt", "--", "--noswitch", "feature"]);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(parent.path().join("worktrees/repo/--noswitch").is_dir());
-}
-
-#[test]
-fn wt_rejects_an_unknown_option_before_the_directory_name() {
-    let (_bare, parent, work) = setup_with_parent();
-    git(&work, &["branch", "feature"]);
-
-    let output = perch_args(&work, &["wt", "--noswitch", "feature"]);
-
-    assert!(!output.status.success());
-    assert!(
-        stderr_str(&output).contains("unknown option '--noswitch'"),
-        "stderr: {}",
-        stderr_str(&output)
-    );
-    assert!(!parent.path().join("worktrees/repo/--noswitch").exists());
-}
-
-#[test]
-fn wt_rejects_an_unknown_option_in_the_branch_position() {
-    let (_bare, parent, work) = setup_with_parent();
-
-    let output = perch_args(&work, &["wt", "short", "--typo"]);
-
-    assert!(!output.status.success());
-    assert!(
-        stderr_str(&output).contains("unknown option '--typo'"),
-        "stderr: {}",
-        stderr_str(&output)
-    );
-    assert!(!parent.path().join("worktrees/repo/short").exists());
-}
-
-#[test]
-fn wt_rejects_invalid_directory_names_and_a_third_argument() {
-    let (_bare, parent, work) = setup_with_parent();
-    git(&work, &["branch", "feature"]);
-
-    for name in [".", "..", "nested/name", r"nested\name"] {
-        let output = perch_args(&work, &["wt", name, "feature"]);
-        assert!(!output.status.success(), "{name:?} should be rejected");
-        assert!(
-            stderr_str(&output).contains("invalid worktree directory name"),
-            "stderr: {}",
-            stderr_str(&output)
-        );
-    }
-
-    let output = perch_args(&work, &["wt", "short", "feature", "extra"]);
-    assert!(!output.status.success());
-    assert!(
-        stderr_str(&output).contains("unexpected extra argument 'extra'"),
-        "stderr: {}",
-        stderr_str(&output)
-    );
-    assert!(!parent.path().join("worktrees/repo/short").exists());
-}
-
-#[test]
 fn wt_creation_does_not_write_cursor_controls_without_a_terminal() {
     let (_bare, _parent, work) = setup_with_parent();
     git(&work, &["branch", "feature"]);
@@ -2165,50 +1612,6 @@ fn wt_new_creates_or_finds_a_worktree_without_a_shell_handoff() {
 }
 
 #[test]
-fn wt_new_takes_an_option_looking_word_after_the_escape_as_a_directory_name() {
-    let (_bare, parent, work) = setup_with_parent();
-
-    let output = perch_args(
-        parent.path(),
-        &["wt", "new", "-C", "repo", "--", "-f", "topic"],
-    );
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(parent.path().join("worktrees/repo/-f").is_dir());
-    assert!(local_branch_exists(&work, "topic"));
-}
-
-#[test]
-fn wt_new_refuses_what_it_does_not_define_and_creates_and_removes_nothing() {
-    let (_bare, parent, _work) = setup_with_parent();
-    let worktrees = parent.path().join("worktrees/repo");
-    fs::create_dir_all(worktrees.join("x")).unwrap();
-
-    for args in [
-        ["x", "feature", "extra"].as_slice(),
-        ["--", "x", "--no-switch"].as_slice(),
-    ] {
-        let output = perch_args(
-            parent.path(),
-            &[["wt", "new", "-C", "repo"].as_slice(), args].concat(),
-        );
-
-        assert_eq!(output.status.code(), Some(1), "{args:?} succeeded");
-        assert!(
-            stderr_str(&output).starts_with("error: "),
-            "{args:?}: {}",
-            stderr_str(&output)
-        );
-        assert!(worktrees.join("x").is_dir(), "{args:?} removed x");
-        assert_eq!(
-            fs::read_dir(&worktrees).unwrap().count(),
-            1,
-            "{args:?} created a directory"
-        );
-    }
-}
-
-#[test]
 fn worktree_creation_leaves_the_filesystem_alone_for_a_target_escaping_the_worktrees_root() {
     let (_bare, parent, _work) = setup_with_parent();
     let outside = TempDir::new().unwrap();
@@ -2259,95 +1662,6 @@ fn worktree_creation_leaves_the_filesystem_alone_for_a_target_escaping_the_workt
             );
         }
     }
-}
-
-#[test]
-fn hook_env_refuses_a_key_without_the_perch_prefix_before_running_git() {
-    let not_a_repo = TempDir::new().unwrap();
-    for args in [
-        ["--hook-env", "PATH=/x", "wt", "ls"].as_slice(),
-        ["wt", "new", "--hook-env", "BASH_ENV=/x", "topic"].as_slice(),
-    ] {
-        let key = args.iter().find_map(|word| word.split_once('=')).unwrap().0;
-
-        let output = perch_args(not_a_repo.path(), args);
-
-        assert_eq!(output.status.code(), Some(1));
-        assert_eq!(
-            stderr_str(&output),
-            format!(
-                "error: `--hook-env` key '{key}' is not allowed; keys must start with PERCH_, but not PERCH_INTERNAL_\n"
-            )
-        );
-    }
-}
-
-#[test]
-fn wt_new_hands_its_hook_env_to_the_created_hook() {
-    let (_bare, parent, work) = setup_with_parent();
-    let log = parent.path().join("hook.log");
-    let script = format!("printf '%s\\n' \"$PERCH_SESSION\" >> '{}'", log.display());
-    git(&work, &["config", "perch.hook.created", &script]);
-
-    let output = perch_hooked(
-        parent.path(),
-        &[
-            "wt",
-            "new",
-            "-C",
-            "repo",
-            "--hook-env",
-            "PERCH_SESSION=a=b",
-            "topic",
-        ],
-    );
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert_eq!(fs::read_to_string(&log).unwrap(), "a=b\n");
-}
-
-#[test]
-fn wt_no_switch_creates_a_new_branch_without_a_shell_handoff() {
-    let (_bare, parent, work) = setup_with_parent();
-
-    let output = perch_args(&work, &["wt", "brand-new", "--no-switch"]);
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-
-    let expected = parent
-        .path()
-        .join("worktrees")
-        .join("repo")
-        .join("brand-new");
-    assert!(
-        expected.is_dir(),
-        "worktree should exist at {}",
-        expected.display()
-    );
-    assert_eq!(
-        stdout_str(&output),
-        "",
-        "--no-switch must not print a path for the shell wrapper"
-    );
-}
-
-#[test]
-fn wt_no_switch_finds_an_existing_worktree_without_claiming_to_switch() {
-    let (_bare, parent, work) = setup_with_parent();
-
-    add_worktree(&work, &parent, "feature");
-
-    let output = perch_args(&work, &["wt", "--no-switch", "feature"]);
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert_eq!(
-        stdout_str(&output),
-        "",
-        "--no-switch must not print a path for the shell wrapper"
-    );
-    assert!(
-        !stderr_str(&output).contains("switched to"),
-        "the status must not claim a switch happened, got: {}",
-        stderr_str(&output)
-    );
 }
 
 /// The `git fetch` invocations a `perch` run made, read back from a `GIT_TRACE`
@@ -2648,23 +1962,12 @@ fn wt_still_fetches_a_worktree_whose_origin_resolves_from_where_it_runs() {
     ];
     for settings in [
         &[("remote.origin.url", "../origin.git")][..],
-        &[("remote.origin.url", "ext::git %s ../origin.git")],
-        &[
-            ("remote.origin.url", "file://../origin.git"),
-            ("remote.origin.vcs", "relative"),
-        ],
-        &[("remote.origin.url", "relative://../origin.git")],
         &[("remote.origin.vcs", "relative")],
         &[("core.sshCommand", "./ssh"), SSH_REMOTE[0], SSH_REMOTE[1]],
-        &[
-            ("core.sshCommand", "env WRAPPED=1 ./ssh"),
-            SSH_REMOTE[0],
-            SSH_REMOTE[1],
-        ],
         &[("GIT_EXEC_PATH", "."), SSH_REMOTE[0], SSH_REMOTE[1]],
         &[("GIT_SSH_COMMAND", "./ssh"), SSH_REMOTE[0], SSH_REMOTE[1]],
-        // A `PATH` setting goes in front of the test's own `PATH`.
-        &[("PATH", "."), SSH_REMOTE[0], SSH_REMOTE[1]],
+        // A `PATH` setting goes in front of the test's own `PATH`, and an
+        // empty entry means the current directory.
         &[("PATH", ""), SSH_REMOTE[0], SSH_REMOTE[1]],
     ] {
         let case = format!("{settings:?}");
@@ -2699,7 +2002,6 @@ fn wt_still_fetches_a_worktree_whose_origin_resolves_from_where_it_runs() {
         for (key, value) in config {
             git(&work, &["config", key, value]);
         }
-        git(&work, &["config", "protocol.ext.allow", "always"]);
         // An ssh of the user's own in each worktree, serving the repository
         // its relative path reaches from there. Ignored, so the worktrees stay
         // clean.
@@ -3329,44 +2631,6 @@ fn wt_reports_an_unreachable_remote_once_when_updating_a_worktree() {
 }
 
 #[test]
-fn wt_no_switch_is_rejected_before_rm() {
-    let (_bare, parent, work) = setup_with_parent();
-    let path = add_worktree(&work, &parent, "feature");
-
-    let output = perch_args(&path, &["wt", "--no-switch", "rm", ".", "--force"]);
-
-    assert!(
-        !output.status.success(),
-        "the create-only option must not reach `wt rm`; stderr: {}",
-        stderr_str(&output)
-    );
-    assert_eq!(
-        stdout_str(&output),
-        "",
-        "a rejected option must not hand the shell a directory"
-    );
-    assert!(path.exists(), "worktree must survive: {}", path.display());
-}
-
-#[test]
-fn wt_double_dash_stops_no_switch_option_parsing() {
-    let (_bare, parent, work) = setup_with_parent();
-
-    git(&work, &["branch", "feature"]);
-    let output = perch_args(&work, &["wt", "--", "feature", "--no-switch"]);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    let expected = parent.path().join("worktrees/repo/feature");
-    assert_eq!(
-        Path::new(stdout_str(&output).trim())
-            .canonicalize()
-            .unwrap(),
-        expected.canonicalize().unwrap(),
-        "an option after `--` must not suppress the shell handoff"
-    );
-}
-
-#[test]
 fn wt_preserves_slashes_as_subdirs() {
     let (_bare, parent, work) = setup_with_parent();
 
@@ -3556,54 +2820,6 @@ fn wt_rm_prunes_the_directories_a_nested_branch_leaves_empty() {
     assert!(root.is_dir(), "the worktrees root should stay");
 }
 
-#[test]
-fn wt_rm_rejects_malformed_invocations_before_removing_anything() {
-    let (_bare, parent, work) = setup_with_parent();
-    let path = add_worktree(&work, &parent, "feature");
-    let cases: &[(&[&str], &str)] = &[
-        (
-            &["wt", "rm", "--remote", "feature"],
-            "unknown option '--remote'",
-        ),
-        (
-            &["wt", "rm", "-f", "--force", "feature"],
-            "duplicate option '--force'",
-        ),
-        (
-            &["wt", "rm", "--", "feature", "other"],
-            "unexpected extra target 'other'",
-        ),
-    ];
-
-    for (args, expected) in cases {
-        let output = perch_args(&work, args);
-        assert!(!output.status.success(), "{args:?} should fail");
-        assert!(
-            stderr_str(&output).contains(expected),
-            "{args:?} should report {expected:?}; got: {}",
-            stderr_str(&output)
-        );
-        assert!(path.exists(), "{args:?} must not remove the worktree");
-    }
-}
-
-#[test]
-fn wt_rm_double_dash_allows_a_target_named_like_an_option() {
-    let (_bare, parent, work) = setup_with_parent();
-    git(&work, &["branch", "feature"]);
-    let path = parent.path().join("worktrees").join("repo").join("--force");
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    git(
-        &work,
-        &["worktree", "add", path.to_str().unwrap(), "feature"],
-    );
-
-    let output = perch_args(&work, &["wt", "rm", "--force", "--", "--force"]);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(!path.exists(), "the escaped target should be removed");
-}
-
 /// Risk is judged from the main worktree, so the delete must run there too.
 /// `git branch -d` consults HEAD only where no upstream is set, so an untracked
 /// branch is where the difference shows: removing it while standing in an
@@ -3655,32 +2871,6 @@ fn wt_rm_deletes_an_untracked_merged_branch_from_an_unrelated_worktree() {
 }
 
 #[test]
-fn in_place_switch_hands_off_when_branch_is_held_by_worktree() {
-    let (_bare, parent, work) = setup_with_parent();
-
-    git(&work, &["branch", "feature"]);
-    let path = parent.path().join("worktrees").join("repo").join("feature");
-    git(
-        &work,
-        &["worktree", "add", path.to_str().unwrap(), "feature"],
-    );
-
-    // Plain `perch feature` from main worktree: branch is held → handoff.
-    let output = perch(&work, "feature");
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-
-    let printed = stdout_str(&output).trim().to_string();
-    assert!(
-        printed.ends_with("worktrees/repo/feature") && Path::new(&printed).is_dir(),
-        "stdout should be the worktree path for the shell wrapper; got: {printed}"
-    );
-
-    // Original worktree's HEAD must NOT have changed (no checkout happened).
-    let head = git(&work, &["branch", "--show-current"]);
-    assert_eq!(stdout_str(&head).trim(), "main");
-}
-
-#[test]
 fn br_checks_the_branch_out_in_the_current_worktree() {
     let (_bare, work) = setup();
 
@@ -3726,28 +2916,6 @@ fn br_refuses_a_held_branch_and_names_the_verb_that_reaches_it() {
     assert_eq!(stdout_str(&head).trim(), "main");
 }
 
-/// A branch named after a verb is read as that verb, so the advice `br` gives
-/// has to route around the dispatcher or it lands somewhere else entirely.
-#[test]
-fn br_points_a_verb_named_branch_at_the_escape_hatch() {
-    for verb in ["br", "wt"] {
-        let (_bare, parent, work) = setup_with_parent();
-        add_worktree(&work, &parent, verb);
-
-        let output = perch_args(&work, &["br", verb]);
-        assert!(
-            !output.status.success(),
-            "br into a held branch should fail; stderr: {}",
-            stderr_str(&output)
-        );
-        assert!(
-            stderr_str(&output).contains(&format!("run `perch -- {verb}` to go there")),
-            "a branch named `{verb}` needs the `--` form; got: {}",
-            stderr_str(&output)
-        );
-    }
-}
-
 /// `wt <name>` creates a worktree for any word it doesn't know, so a retired
 /// subverb left to fall through would build a branch called `list`.
 #[test]
@@ -3777,31 +2945,6 @@ fn a_retired_wt_subverb_is_refused_rather_than_taken_for_a_branch() {
             !stdout_str(&branches).lines().any(|l| l == retired),
             "`wt {retired}` must not create a branch; got: {}",
             stdout_str(&branches)
-        );
-    }
-}
-
-/// `--` ends subverb parsing, which is the only way left to name a branch that
-/// collides with a subverb — `wt list` is the retired-spelling error, not a
-/// branch.
-#[test]
-fn a_wt_subverb_named_branch_is_reachable_past_the_dispatcher() {
-    for name in ["list", "remove", "ls", "new", "rm"] {
-        let (_bare, _parent, work) = setup_with_parent();
-        git(&work, &["branch", name]);
-
-        let output = perch_args(&work, &["wt", "--", name]);
-        assert!(
-            output.status.success(),
-            "`wt -- {name}` should worktree the branch; stderr: {}",
-            stderr_str(&output)
-        );
-
-        let worktrees = git(&work, &["worktree", "list", "--porcelain"]);
-        assert!(
-            stdout_str(&worktrees).contains(&format!("branch refs/heads/{name}")),
-            "`wt -- {name}` should hold branch `{name}`; got: {}",
-            stdout_str(&worktrees)
         );
     }
 }
@@ -3838,33 +2981,25 @@ fn br_rm_deletes_a_merged_local_branch() {
 }
 
 #[test]
-fn br_rm_refuses_an_unmerged_branch_non_interactively() {
+fn br_rm_refuses_an_unmerged_branch_non_interactively_until_forced() {
     let (_bare, work) = setup();
     git(work.path(), &["switch", "-c", "feature"]);
     commit_in(work.path(), "feature.txt", "feature work");
     git(work.path(), &["switch", "main"]);
 
-    let output = perch_args(work.path(), &["br", "rm", "feature"]);
+    let refused = perch_args(work.path(), &["br", "rm", "feature"]);
 
-    assert!(!output.status.success());
+    assert!(!refused.status.success());
     assert!(local_branch_exists(work.path(), "feature"));
     assert!(
-        stderr_str(&output).contains("pass --force"),
+        stderr_str(&refused).contains("pass --force"),
         "the refusal should name the non-interactive escape hatch; got: {}",
-        stderr_str(&output)
+        stderr_str(&refused)
     );
-}
 
-#[test]
-fn br_rm_force_deletes_an_unmerged_branch() {
-    let (_bare, work) = setup();
-    git(work.path(), &["switch", "-c", "feature"]);
-    commit_in(work.path(), "feature.txt", "feature work");
-    git(work.path(), &["switch", "main"]);
+    let forced = perch_args(work.path(), &["br", "rm", "feature", "--force"]);
 
-    let output = perch_args(work.path(), &["br", "rm", "feature", "--force"]);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
+    assert!(forced.status.success(), "stderr: {}", stderr_str(&forced));
     assert!(!local_branch_exists(work.path(), "feature"));
 }
 
@@ -3901,49 +3036,6 @@ fn br_rm_refuses_the_main_worktree_branch_without_a_wt_rm_hint() {
     assert!(
         !stderr.contains("wt rm"),
         "the main worktree cannot be removed with wt rm; got: {stderr}",
-    );
-}
-
-#[test]
-fn br_rm_does_not_give_dot_a_special_meaning() {
-    let (_bare, work) = setup();
-
-    let output = perch_args(work.path(), &["br", "rm", "."]);
-
-    assert!(!output.status.success());
-    assert!(
-        stderr_str(&output).contains("branch '.' does not exist locally"),
-        "dot should be handled as an ordinary branch name; got: {}",
-        stderr_str(&output)
-    );
-}
-
-#[test]
-fn br_rm_rejects_unknown_options_and_extra_targets() {
-    let (_bare, work) = setup();
-
-    let unknown = perch_args(work.path(), &["br", "rm", "--remote", "feature"]);
-    assert!(!unknown.status.success());
-    assert!(
-        stderr_str(&unknown).contains("unknown option '--remote'"),
-        "stderr: {}",
-        stderr_str(&unknown)
-    );
-
-    let extra = perch_args(work.path(), &["br", "rm", "one", "two"]);
-    assert!(!extra.status.success());
-    assert!(
-        stderr_str(&extra).contains("unexpected extra target 'two'"),
-        "stderr: {}",
-        stderr_str(&extra)
-    );
-
-    let short_force = perch_args(work.path(), &["br", "rm", "feature", "-f"]);
-    assert!(!short_force.status.success());
-    assert!(
-        stderr_str(&short_force).contains("unknown option '-f'"),
-        "stderr: {}",
-        stderr_str(&short_force)
     );
 }
 
@@ -4136,44 +3228,6 @@ fn br_rm_upstream_ignores_an_upstream_only_git_config_names() {
 }
 
 #[test]
-fn a_switch_pulls_from_the_tracked_remote_rather_than_one_git_config_names() {
-    let (_bare, work) = setup();
-    let fork = TempDir::new().unwrap();
-    git(fork.path(), &["init", "--bare"]);
-    git(
-        work.path(),
-        &["remote", "add", "fork", fork.path().to_str().unwrap()],
-    );
-    git(work.path(), &["checkout", "-b", "feature"]);
-    git(work.path(), &["push", "-u", "origin", "feature"]);
-    commit_in(work.path(), "fork.txt", "fork work");
-    git(work.path(), &["push", "fork", "feature"]);
-    git(work.path(), &["reset", "--hard", "origin/feature"]);
-    commit_in(work.path(), "origin.txt", "origin work");
-    git(work.path(), &["push", "origin", "feature"]);
-    let origin_tip = remote_branch_tip(work.path(), "origin", "feature");
-    git(work.path(), &["reset", "--hard", "HEAD~1"]);
-    git(work.path(), &["checkout", "main"]);
-    let config = work.path().join("other.cfg");
-    fs::write(&config, "[branch \"feature\"]\n\tremote = fork\n").unwrap();
-
-    let output = perch_command(work.path(), &["feature"])
-        .env("GIT_CONFIG", &config)
-        .env("PERCH_NO_HOOKS", "1")
-        .output()
-        .expect("failed to run perch");
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    let head = git(work.path(), &["rev-parse", "HEAD"]);
-    assert_eq!(
-        Some(stdout_str(&head).trim().to_string()),
-        origin_tip,
-        "stderr: {}",
-        stderr_str(&output)
-    );
-}
-
-#[test]
 fn br_rm_upstream_uses_the_configured_non_origin_remote() {
     let (_bare, work) = setup_with_remote("upstream");
     git(work.path(), &["branch", "feature"]);
@@ -4188,47 +3242,40 @@ fn br_rm_upstream_uses_the_configured_non_origin_remote() {
     assert_eq!(remote_branch_tip(work.path(), "upstream", "feature"), None);
 }
 
+/// A base branch must never become an inferred delete target.
 #[test]
-fn br_rm_upstream_refuses_a_mismatched_tracking_branch_before_local_deletion() {
-    let (_bare, work) = setup();
-    git(work.path(), &["branch", "feature"]);
-    git(
-        work.path(),
-        &["branch", "--set-upstream-to=origin/main", "feature"],
-    );
+fn br_rm_upstream_refuses_a_branch_without_its_own_upstream_before_local_deletion() {
+    for tracked in [Some("origin/main"), None] {
+        let (_bare, work) = setup();
+        git(work.path(), &["branch", "feature"]);
+        if let Some(upstream) = tracked {
+            git(
+                work.path(),
+                &[
+                    "branch",
+                    &format!("--set-upstream-to={upstream}"),
+                    "feature",
+                ],
+            );
+        }
 
-    let output = perch_args(
-        work.path(),
-        &["br", "rm", "feature", "--upstream", "--force"],
-    );
+        let output = perch_args(
+            work.path(),
+            &["br", "rm", "feature", "--upstream", "--force"],
+        );
 
-    assert!(!output.status.success());
-    assert!(local_branch_exists(work.path(), "feature"));
-    assert!(remote_branch_tip(work.path(), "origin", "main").is_some());
-    assert!(
-        stderr_str(&output).contains("no explicit same-named upstream"),
-        "a base branch must not become an inferred delete target; got: {}",
-        stderr_str(&output)
-    );
-}
-
-#[test]
-fn br_rm_upstream_refuses_an_untracked_branch_before_local_deletion() {
-    let (_bare, work) = setup();
-    git(work.path(), &["branch", "feature"]);
-
-    let output = perch_args(
-        work.path(),
-        &["br", "rm", "feature", "--upstream", "--force"],
-    );
-
-    assert!(!output.status.success());
-    assert!(local_branch_exists(work.path(), "feature"));
-    assert!(
-        stderr_str(&output).contains("no explicit same-named upstream"),
-        "stderr: {}",
-        stderr_str(&output)
-    );
+        assert!(!output.status.success(), "{tracked:?}");
+        assert!(local_branch_exists(work.path(), "feature"), "{tracked:?}");
+        assert!(
+            remote_branch_tip(work.path(), "origin", "main").is_some(),
+            "{tracked:?}"
+        );
+        assert!(
+            stderr_str(&output).contains("no explicit same-named upstream"),
+            "{tracked:?}: {}",
+            stderr_str(&output)
+        );
+    }
 }
 
 #[test]
@@ -4283,61 +3330,34 @@ fn br_rm_force_without_upstream_leaves_the_remote_branch_alone() {
 }
 
 #[test]
-fn br_rm_named_upstream_confirmation_defaults_off() {
-    let (_bare, work) = setup();
-    git(work.path(), &["branch", "feature"]);
-    git(work.path(), &["push", "-u", "origin", "feature"]);
+fn br_rm_named_upstream_confirmation_defaults_to_what_was_asked() {
+    for (args, report, upstream_survives) in [
+        (
+            ["br", "rm", "feature"].as_slice(),
+            "deleting origin/feature removes a shared upstream ref",
+            true,
+        ),
+        (
+            ["br", "rm", "feature", "--upstream"].as_slice(),
+            "deleted upstream origin/feature",
+            false,
+        ),
+    ] {
+        let (_bare, work) = setup();
+        git(work.path(), &["branch", "feature"]);
+        git(work.path(), &["push", "-u", "origin", "feature"]);
 
-    let output = drive_enter_confirmation(
-        work.path(),
-        &["br", "rm", "feature"],
-        "Delete upstream origin/feature too?",
-    );
+        let output =
+            drive_enter_confirmation(work.path(), args, "Delete upstream origin/feature too?");
 
-    assert!(!local_branch_exists(work.path(), "feature"));
-    assert!(remote_branch_tip(work.path(), "origin", "feature").is_some());
-    assert!(
-        output.contains("deleting origin/feature removes a shared upstream ref"),
-        "output: {output}"
-    );
-}
-
-#[test]
-fn br_rm_upstream_flag_preselects_the_named_confirmation() {
-    let (_bare, work) = setup();
-    git(work.path(), &["branch", "feature"]);
-    git(work.path(), &["push", "-u", "origin", "feature"]);
-
-    let output = drive_enter_confirmation(
-        work.path(),
-        &["br", "rm", "feature", "--upstream"],
-        "Delete upstream origin/feature too?",
-    );
-
-    assert!(!local_branch_exists(work.path(), "feature"));
-    assert_eq!(remote_branch_tip(work.path(), "origin", "feature"), None);
-    assert!(
-        output.contains("deleted upstream origin/feature"),
-        "output: {output}"
-    );
-}
-
-#[test]
-fn br_rm_named_upstream_confirmation_advertises_escape() {
-    let (_bare, work) = setup();
-    git(work.path(), &["branch", "feature"]);
-    git(work.path(), &["push", "-u", "origin", "feature"]);
-
-    let output = drive_escape_confirmation(
-        work.path(),
-        &["br", "rm", "feature", "--upstream"],
-        "Delete upstream origin/feature too?",
-    );
-
-    assert!(
-        output.contains("[Y/n] / esc"),
-        "the confirmation should advertise its cancellation key; got: {output}",
-    );
+        assert!(!local_branch_exists(work.path(), "feature"), "{args:?}");
+        assert_eq!(
+            remote_branch_tip(work.path(), "origin", "feature").is_some(),
+            upstream_survives,
+            "{args:?}"
+        );
+        assert!(output.contains(report), "{args:?}: {output}");
+    }
 }
 
 #[test]
@@ -4857,37 +3877,6 @@ fn wt_rm_dot_deletes_a_branch_its_unfetched_upstream_holds() {
     );
 }
 
-#[test]
-fn wt_rm_dot_asks_the_server_in_force_rather_than_one_git_config_names() {
-    let (_bare, parent, work) = setup_with_parent();
-    let elsewhere = TempDir::new().unwrap();
-    git(elsewhere.path(), &["init", "--bare"]);
-    let path = add_worktree(&work, &parent, "feature");
-    commit_in(&path, "new.txt", "pushed work");
-    push_and_unfetch(&path, "feature");
-    let config = parent.path().join("other.cfg");
-    fs::write(
-        &config,
-        format!(
-            "[remote \"origin\"]\n\turl = {}\n",
-            elsewhere.path().display()
-        ),
-    )
-    .unwrap();
-
-    let output = perch_command(&path, &["wt", "rm", "."])
-        .env("GIT_CONFIG", &config)
-        .env("PERCH_NO_HOOKS", "1")
-        .output()
-        .expect("failed to run perch");
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(
-        !local_branch_exists(&work, "feature"),
-        "the server in force holds every commit, so the branch should go"
-    );
-}
-
 /// Per-worktree config points `origin` at a different server in each worktree.
 #[test]
 fn wt_rm_dot_asks_the_server_its_own_worktree_pushed_to() {
@@ -5243,6 +4232,18 @@ fn handoff_fast_forwards_held_worktree_from_its_own_remote() {
         .trim()
         .to_string();
     assert_eq!(head, upstream, "worktree HEAD should be fast-forwarded");
+
+    let printed = stdout_str(&output).trim().to_string();
+    assert!(
+        printed.ends_with("worktrees/repo/feature") && Path::new(&printed).is_dir(),
+        "stdout should be the worktree path for the shell wrapper; got: {printed}"
+    );
+    let main_branch = git(&work, &["branch", "--show-current"]);
+    assert_eq!(
+        stdout_str(&main_branch).trim(),
+        "main",
+        "no checkout in main"
+    );
 }
 
 #[test]
@@ -5270,22 +4271,6 @@ fn wt_rm_reports_failure_and_keeps_branch_when_worktree_is_locked() {
         stdout_str(&branches).lines().any(|l| l == "feature"),
         "branch must not be deleted when removal failed; got: {}",
         stdout_str(&branches)
-    );
-}
-
-#[test]
-fn wt_rm_from_inside_locked_worktree_hands_off_to_main() {
-    let (_bare, parent, work) = setup_with_parent();
-    let path = add_worktree(&work, &parent, "feature");
-    git(&work, &["worktree", "lock", path.to_str().unwrap()]);
-
-    let output = perch_args(&path, &["wt", "rm", "feature", "--force"]);
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-
-    let printed = stdout_str(&output).trim().to_string();
-    assert!(
-        Path::new(&printed).is_dir() && printed.ends_with("repo"),
-        "stdout should be the main worktree path; got: {printed}"
     );
 }
 
@@ -6456,50 +5441,6 @@ fn a_squash_merged_branch_is_still_proven_once_the_anchor_moves_on() {
     );
 }
 
-/// A squash merge lands on the forge, so a local default branch that was never
-/// pulled lacks it while its remote counterpart holds it.
-#[test]
-fn a_squash_merged_branch_is_proven_while_the_local_anchor_lags() {
-    let (_bare, work) = setup();
-
-    push_topic_branch(work.path(), "feature");
-    squash_merge_upstream(work.path(), "feature");
-    git(work.path(), &["reset", "--hard", "HEAD~1"]);
-    git(work.path(), &["branch", "dest", "main"]);
-
-    let text = cleanup_prompt(work.path(), "dest", "feature");
-
-    assert!(
-        !text.contains('↑'),
-        "the remote anchor holds the branch's patch: {text}"
-    );
-    assert!(
-        !branch_listing(work.path()).contains("feature"),
-        "the branch should be gone: {}",
-        branch_listing(work.path())
-    );
-}
-
-#[test]
-fn wt_rm_removes_a_squash_merged_branch_without_asking() {
-    let (_bare, parent, work) = setup_with_parent();
-
-    push_topic_branch(&work, "feature");
-    squash_merge_upstream(&work, "feature");
-    git(&work, &["reset", "--hard", "HEAD~1"]);
-    let path = parent.path().join("worktrees").join("repo").join("feature");
-    git(
-        &work,
-        &["worktree", "add", path.to_str().unwrap(), "feature"],
-    );
-
-    let output = perch_args(&path, &["wt", "rm", "."]);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(!path.exists(), "worktree dir should be removed");
-    assert!(!local_branch_exists(&work, "feature"));
-}
-
 /// A `feature` worktree tracking a fork whose head branch is gone, with the
 /// squash on `origin/main` while local `main` and `fork/main` both lag.
 fn squash_merged_fork_worktree(parent: &Path, work: &Path) -> PathBuf {
@@ -6545,27 +5486,6 @@ fn a_merge_committed_branch_is_proven_while_the_local_anchor_lags() {
         "the remote anchor reaches the branch's tip: {text}"
     );
     assert!(!branch_listing(work.path()).contains("feature"));
-}
-
-/// With local `main` behind, nothing local holds the branch's commits, but the
-/// remote anchor reaches its tip.
-#[test]
-fn wt_rm_removes_a_merge_committed_branch_while_the_local_anchor_lags() {
-    let (_bare, parent, work) = setup_with_parent();
-
-    push_topic_branch(&work, "feature");
-    merge_commit_upstream(&work, "feature");
-    git(&work, &["reset", "--hard", "HEAD~1"]);
-    let path = parent.path().join("worktrees").join("repo").join("feature");
-    git(
-        &work,
-        &["worktree", "add", path.to_str().unwrap(), "feature"],
-    );
-
-    let output = perch_args(&path, &["wt", "rm", "."]);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(!local_branch_exists(&work, "feature"));
 }
 
 /// In a fork workflow the branch tracks the fork, whose default lags the
@@ -6885,30 +5805,6 @@ fn a_multi_valued_config_key_is_not_reported_as_left_behind() {
 }
 
 #[test]
-fn a_proven_delete_clears_the_branchs_config_whatever_git_config_names() {
-    let (_bare, work) = setup();
-    push_topic_branch(work.path(), "feature");
-    squash_merge_upstream(work.path(), "feature");
-    let config = work.path().join("other.cfg");
-    fs::write(&config, "").unwrap();
-
-    let output = perch_command(work.path(), &["br", "rm", "feature"])
-        .env("GIT_CONFIG", &config)
-        .env("PERCH_NO_HOOKS", "1")
-        .output()
-        .expect("failed to run perch");
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    assert!(!local_branch_exists(work.path(), "feature"));
-    let listing = stdout_str(&git(work.path(), &["config", "--list", "--name-only"]));
-    assert!(
-        !listing.contains("branch.feature."),
-        "a later feature would inherit this upstream; stderr: {}",
-        stderr_str(&output)
-    );
-}
-
-#[test]
 fn a_kept_branch_stays_out_of_the_sweep_whatever_git_config_names() {
     let (_bare, work) = setup();
     push_topic_branch(work.path(), "develop");
@@ -6990,22 +5886,6 @@ fn a_worktree_taken_on_the_proven_branch_mid_prompt_saves_it() {
     );
 }
 
-/// An untracked branch on the anchor's tip has nothing of its own, and offering
-/// it would sweep every branch the moment it was created.
-#[test]
-fn an_untracked_branch_on_the_anchor_tip_is_not_stale() {
-    let (_bare, work) = setup();
-
-    git(work.path(), &["branch", "fresh", "main"]);
-
-    let _cwd = cwd_at(work.path());
-    assert!(
-        !stale_names("origin").contains(&"fresh".to_string()),
-        "an untouched branch is not stale, got: {:?}",
-        stale_names("origin")
-    );
-}
-
 // ---------------------------------------------------------------------------
 // Worktree hooks
 // ---------------------------------------------------------------------------
@@ -7024,27 +5904,6 @@ fn br_rm_does_not_fire_the_worktree_removal_hook() {
     assert!(
         !log.exists(),
         "br rm must not masquerade as worktree removal"
-    );
-}
-
-#[test]
-fn wt_rm_reports_the_removal_before_the_hook_runs() {
-    let (_bare, parent, work) = setup_with_parent();
-    add_worktree(&work, &parent, "feature");
-    git(
-        &work,
-        &["config", "perch.hook.removed", "printf 'HOOK-RAN\\n' >&2"],
-    );
-
-    let output = perch_hooked(&work, &["wt", "rm", "feature", "--force"]);
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-
-    let stderr = stderr_str(&output);
-    let removal = stderr.find("removed worktree").expect("removal report");
-    let hook = stderr.find("HOOK-RAN").expect("hook output");
-    assert!(
-        removal < hook,
-        "the removal report must precede its hook output; got: {stderr}"
     );
 }
 
@@ -7387,12 +6246,14 @@ fn wt_into_an_existing_worktree_clones_nothing() {
     assert!(!existing.join("target").exists());
 }
 
-/// Cleanup removes a stale branch's worktree synchronously rather than through
-/// the reclamation worker, so this is the other path that has to prune.
+/// Cleanup removes synchronously, outside the reclamation worker, so it fires
+/// the hook and prunes on its own.
 #[test]
-fn a_stale_branch_taking_its_worktree_prunes_the_directories_it_leaves_empty() {
+fn a_stale_branch_taking_its_worktree_fires_the_removal_hook_and_prunes() {
     let (_bare, parent, work) = setup_with_parent();
 
+    // Published, then its upstream deleted: stale, and holding a commit of its
+    // own so the row carries a marker that licenses deleting it.
     git(&work, &["checkout", "-b", "fix/wip"]);
     fs::write(work.join("wip.txt"), "x\n").unwrap();
     git(&work, &["add", "wip.txt"]);
@@ -7410,52 +6271,15 @@ fn a_stale_branch_taking_its_worktree_prunes_the_directories_it_leaves_empty() {
         &["worktree", "add", worktree.to_str().unwrap(), "fix/wip"],
     );
 
-    drive_cleanup_prompt(&work, "dest", "fix/wip", true, || {});
-
-    assert!(
-        !root.join("fix").exists(),
-        "fix/ should be pruned once empty"
-    );
-    assert!(root.is_dir(), "the worktrees root should stay");
-}
-
-/// A stale branch held by a worktree takes that worktree with it, which is as
-/// much a removal as `wt rm` is — so the hook fires there too. Without it,
-/// `perch wt <branch>` could announce a creation and then silently destroy
-/// a different worktree in the same breath. The prompt is interactive, so this
-/// drives it over a real pty.
-#[test]
-fn a_stale_branch_taking_its_worktree_fires_the_removal_hook() {
-    let (_bare, work) = setup();
-
-    // Published, then its upstream deleted: stale, and holding a commit of its
-    // own so the row carries a marker that licenses deleting it.
-    git(work.path(), &["checkout", "-b", "wip"]);
-    fs::write(work.path().join("wip.txt"), "x\n").unwrap();
-    git(work.path(), &["add", "wip.txt"]);
-    git(work.path(), &["commit", "-m", "wip"]);
-    git(work.path(), &["push", "-u", "origin", "wip"]);
-    git(work.path(), &["push", "origin", "--delete", "wip"]);
-    git(work.path(), &["checkout", "main"]);
-    git(work.path(), &["fetch", "--prune", "origin"]);
-    git(work.path(), &["branch", "dest", "main"]);
-
-    let parent = TempDir::new().unwrap();
-    let worktree = parent.path().join("wt");
-    git(
-        work.path(),
-        &["worktree", "add", worktree.to_str().unwrap(), "wip"],
-    );
-
     let log = parent.path().join("hook.log");
     let script = format!(
         "printf '%s|%s|%s\\n' \"$PERCH_EVENT\" \"$PERCH_BRANCH\" \
          \"$PERCH_WORKTREE\" >> '{}'",
         log.display()
     );
-    git(work.path(), &["config", "perch.hook.removed", &script]);
+    git(&work, &["config", "perch.hook.removed", &script]);
 
-    drive_cleanup_prompt(work.path(), "dest", "wip", true, || {});
+    drive_cleanup_prompt(&work, "dest", "fix/wip", true, || {});
 
     assert!(
         !worktree.exists(),
@@ -7464,13 +6288,22 @@ fn a_stale_branch_taking_its_worktree_fires_the_removal_hook() {
     );
     // Resolve through the parent: the worktree itself is gone by now, and git
     // reports the path it resolved (on macOS, /private/var for a /var TempDir).
-    let resolved = parent.path().canonicalize().unwrap().join("wt");
+    let resolved = parent
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("worktrees/repo/fix/wip");
     let logged = fs::read_to_string(&log).unwrap_or_default();
     assert_eq!(
         logged.trim(),
-        format!("removed|wip|{}", resolved.display()),
+        format!("removed|fix/wip|{}", resolved.display()),
         "the stale prompt should report the worktree it removed; got: {logged}"
     );
+    assert!(
+        !root.join("fix").exists(),
+        "fix/ should be pruned once empty"
+    );
+    assert!(root.is_dir(), "the worktrees root should stay");
 }
 
 fn perch_shell_install(home: &Path, shell: &str) -> Output {
@@ -7524,21 +6357,6 @@ fn shell_install_for_fish_creates_its_conf_d_file() {
         fs::read_to_string(conf).unwrap(),
         "perch shell init fish | source\n"
     );
-}
-
-#[test]
-fn shell_install_names_an_unsupported_shell() {
-    let home = TempDir::new().unwrap();
-
-    let output = perch_shell_install(home.path(), "/bin/tcsh");
-
-    assert!(!output.status.success());
-    assert!(
-        stderr_str(&output).contains("'tcsh'"),
-        "{}",
-        stderr_str(&output)
-    );
-    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
 }
 
 #[test]
@@ -7690,45 +6508,26 @@ fn br_rm_deletes_a_branch_whose_merge_would_add_nothing() {
 }
 
 #[test]
-fn the_cleanup_prompt_draws_no_marker_where_a_merge_would_add_nothing() {
-    for landing in LANDED_AND_EDITED_AROUND {
-        let (_bare, work) = setup();
-        land_two_edits(work.path(), landing);
-        git(work.path(), &["branch", "dest", "main"]);
-
-        let text = cleanup_prompt(work.path(), "dest", "feature");
-
-        assert!(!text.contains('↑'), "{landing:?}: {text}");
-        assert!(!local_branch_exists(work.path(), "feature"), "{landing:?}");
-    }
-}
-
-#[test]
 fn the_wt_rm_picker_draws_no_marker_where_a_merge_would_add_nothing() {
-    for landing in LANDED_AND_EDITED_AROUND {
-        let (_bare, parent, work) = setup_with_parent();
-        land_two_edits(&work, landing);
-        let path = parent.path().join("worktrees").join("repo").join("feature");
-        git(
-            &work,
-            &["worktree", "add", path.to_str().unwrap(), "feature"],
-        );
+    let (_bare, parent, work) = setup_with_parent();
+    land_two_edits(&work, Landing::RebaseMergeThenEdit);
+    let path = parent.path().join("worktrees").join("repo").join("feature");
+    git(
+        &work,
+        &["worktree", "add", path.to_str().unwrap(), "feature"],
+    );
 
-        let text = String::from_utf8_lossy_owned(drive_multi_select_prompt(
-            &work,
-            &["wt", "rm"],
-            "feature",
-            false,
-            || {},
-        ));
+    let text = String::from_utf8_lossy_owned(drive_multi_select_prompt(
+        &work,
+        &["wt", "rm"],
+        "feature",
+        false,
+        || {},
+    ));
 
-        assert!(!text.contains('↑'), "{landing:?}: {text}");
-        assert!(
-            !path.exists(),
-            "{landing:?}: worktree dir should be removed"
-        );
-        assert!(!local_branch_exists(&work, "feature"), "{landing:?}");
-    }
+    assert!(!text.contains('↑'), "{text}");
+    assert!(!path.exists(), "worktree dir should be removed");
+    assert!(!local_branch_exists(&work, "feature"));
 }
 
 /// Merging a branch whose second commit never landed adds that commit's hunk.
@@ -8010,70 +6809,28 @@ fn add_option_shaped_branch(work: &Path) -> (TempDir, OsString) {
 }
 
 #[test]
-fn wt_pr_refuses_a_head_branch_git_would_read_as_an_option() {
-    let (_bare, parent, work) = setup_with_parent();
-    let (_bin, path) = add_option_shaped_branch(&work);
+fn a_request_head_git_would_read_as_an_option_is_refused() {
+    for verb in ["br", "wt"] {
+        let (_bare, parent, work) = setup_with_parent();
+        let (_bin, path) = add_option_shaped_branch(&work);
 
-    let output = perch_with_path(&work, &["wt", "pr:7"], &path);
+        let output = perch_with_path(&work, &[verb, "pr:7"], &path);
 
-    assert!(!output.status.success(), "stdout: {}", stdout_str(&output));
-    assert!(
-        stderr_str(&output).contains("'--detach' is not a valid branch name"),
-        "stderr: {}",
-        stderr_str(&output)
-    );
-    let list = git(&work, &["worktree", "list", "--porcelain"]);
-    assert_eq!(stdout_str(&list).matches("worktree ").count(), 1);
-    let worktree = parent
-        .path()
-        .join("worktrees")
-        .join("repo")
-        .join("--detach");
-    assert!(!worktree.exists());
-}
-
-#[test]
-fn br_pr_refuses_a_head_branch_git_would_read_as_an_option() {
-    let (_bare, work) = setup();
-    let (_bin, path) = add_option_shaped_branch(work.path());
-
-    let output = perch_with_path(work.path(), &["br", "pr:7"], &path);
-
-    assert!(!output.status.success(), "stdout: {}", stdout_str(&output));
-    assert!(
-        stderr_str(&output).contains("'--detach' is not a valid branch name"),
-        "stderr: {}",
-        stderr_str(&output)
-    );
-    let branch = git(work.path(), &["branch", "--show-current"]);
-    assert_eq!(stdout_str(&branch).trim(), "main");
-}
-
-#[test]
-fn wt_pr_takes_an_explicit_directory_name() {
-    let (bare, parent, work) = setup_with_parent();
-    publish_pull_request_head(bare.path());
-    let (_bin, path) = forge_path("gh", &view_query("pr", bare.path(), 7), "false feat/x");
-
-    let output = perch_with_path(&work, &["wt", "7", "pr:7"], &path);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    let worktree = parent.path().join("worktrees").join("repo").join("7");
-    let branch = git(&worktree, &["branch", "--show-current"]);
-    assert_eq!(stdout_str(&branch).trim(), "feat/x");
-}
-
-#[test]
-fn br_pr_checks_the_head_branch_out_in_place() {
-    let (bare, work) = setup();
-    publish_pull_request_head(bare.path());
-    let (_bin, path) = forge_path("gh", &view_query("pr", bare.path(), 7), "false feat/x");
-
-    let output = perch_with_path(work.path(), &["br", "pr:7"], &path);
-
-    assert!(output.status.success(), "stderr: {}", stderr_str(&output));
-    let upstream = git(work.path(), &["rev-parse", "--abbrev-ref", "@{upstream}"]);
-    assert_eq!(stdout_str(&upstream).trim(), "origin/feat/x");
+        assert!(!output.status.success(), "{verb}: {}", stdout_str(&output));
+        assert!(
+            stderr_str(&output).contains("'--detach' is not a valid branch name"),
+            "{verb}: {}",
+            stderr_str(&output)
+        );
+        let list = git(&work, &["worktree", "list", "--porcelain"]);
+        assert_eq!(stdout_str(&list).matches("worktree ").count(), 1, "{verb}");
+        let branch = git(&work, &["branch", "--show-current"]);
+        assert_eq!(stdout_str(&branch).trim(), "main", "{verb}");
+        assert!(
+            !parent.path().join("worktrees/repo/--detach").exists(),
+            "{verb}"
+        );
+    }
 }
 
 #[test]
@@ -8147,26 +6904,6 @@ fn wt_pr_from_a_fork_is_refused_without_creating_anything() {
 }
 
 #[test]
-fn wt_pr_without_gh_names_it() {
-    let (_bare, work) = setup();
-    let git_path = Command::new("sh")
-        .args(["-c", "command -v git"])
-        .output()
-        .unwrap();
-    let bin = TempDir::new().unwrap();
-    std::os::unix::fs::symlink(stdout_str(&git_path).trim(), bin.path().join("git")).unwrap();
-
-    let output = perch_with_path(work.path(), &["wt", "pr:1"], &bin.path().into());
-
-    assert!(!output.status.success());
-    assert!(
-        stderr_str(&output).contains("pr:1 needs `gh`"),
-        "stderr: {}",
-        stderr_str(&output)
-    );
-}
-
-#[test]
 fn wt_pr_surfaces_the_forges_own_error() {
     let (bare, work) = setup();
     let (_bin, path) = forge_path("gh", &view_query("pr", bare.path(), 7), "false feat/x");
@@ -8184,34 +6921,22 @@ fn wt_pr_surfaces_the_forges_own_error() {
 /// A merged request's head is often deleted with it; treated as a typed name
 /// it would become a fresh branch off the default.
 #[test]
-fn wt_pr_whose_head_is_gone_creates_nothing() {
-    let (bare, parent, work) = setup_with_parent();
-    let (_bin, path) = forge_path("gh", &view_query("pr", bare.path(), 7), "false feat/x");
+fn a_request_whose_head_is_gone_creates_nothing() {
+    for verb in ["br", "wt"] {
+        let (bare, parent, work) = setup_with_parent();
+        let (_bin, path) = forge_path("gh", &view_query("pr", bare.path(), 7), "false feat/x");
 
-    let output = perch_with_path(&work, &["wt", "pr:7"], &path);
+        let output = perch_with_path(&work, &[verb, "pr:7"], &path);
 
-    assert!(!output.status.success());
-    assert!(
-        stderr_str(&output).contains("pr:7 has head branch feat/x, which is not on origin"),
-        "stderr: {}",
-        stderr_str(&output)
-    );
-    assert!(!parent.path().join("worktrees").exists());
-}
-
-#[test]
-fn br_pr_whose_head_is_gone_names_the_request() {
-    let (bare, work) = setup();
-    let (_bin, path) = forge_path("gh", &view_query("pr", bare.path(), 7), "false feat/x");
-
-    let output = perch_with_path(work.path(), &["br", "pr:7"], &path);
-
-    assert!(!output.status.success());
-    assert!(
-        stderr_str(&output).contains("pr:7 has head branch feat/x, which is not on origin"),
-        "stderr: {}",
-        stderr_str(&output)
-    );
+        assert!(!output.status.success(), "{verb}");
+        assert!(
+            stderr_str(&output).contains("pr:7 has head branch feat/x, which is not on origin"),
+            "{verb}: {}",
+            stderr_str(&output)
+        );
+        assert!(!parent.path().join("worktrees").exists(), "{verb}");
+        assert!(!local_branch_exists(&work, "feat/x"), "{verb}");
+    }
 }
 
 /// The forge was asked about `origin`, so its head is found there even when

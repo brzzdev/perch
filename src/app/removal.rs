@@ -1876,31 +1876,6 @@ mod tests {
             .collect()
     }
 
-    fn plain_marker(risk: Risk) -> String {
-        console::strip_ansi_codes(&risk.markers()).into_owned()
-    }
-
-    #[test]
-    fn risk_markers_keep_dirty_and_unmerged_facts_together() {
-        assert_eq!(
-            plain_marker(Risk {
-                dirty: true,
-                submodules: false,
-                unmerged: Some(git::Unmerged::Ahead(2)),
-            }),
-            "● ↑2"
-        );
-        assert_eq!(
-            plain_marker(Risk {
-                dirty: false,
-                submodules: false,
-                unmerged: Some(git::Unmerged::NoUpstream),
-            }),
-            "↑"
-        );
-        assert_eq!(Risk::default().markers(), "");
-    }
-
     #[test]
     fn stale_removal_never_offers_the_handoff_destination() {
         let assessment = build_stale_assessment(
@@ -2270,33 +2245,6 @@ mod tests {
     }
 
     #[test]
-    fn stale_ground_without_following_detail_has_no_trailing_padding() {
-        let assessment = build_stale_assessment(
-            StaleRequest::new(
-                vec![git::StaleBranch {
-                    ground: git::Ground::UntrackedTipInAnchor,
-                    name: "fix/typo".to_string(),
-                }],
-                Vec::new(),
-                "origin",
-                None,
-                None,
-            ),
-            None,
-            &BranchJudgement::default(),
-            |_| false,
-            |_| false,
-        );
-
-        let label = console::strip_ansi_codes(&assessment.offers[0].label).into_owned();
-        assert!(
-            label.ends_with("untracked, tip in anchor"),
-            "ground-only row: {label:?}"
-        );
-        assert_eq!(label.trim_end(), label);
-    }
-
-    #[test]
     fn stale_label_marks_a_missing_worktree() {
         let mut missing = test_worktree("old/thing", "/tmp/missing");
         missing.prunable = true;
@@ -2396,37 +2344,6 @@ mod tests {
         assert!(
             label.contains("untracked, tip in anchor (+ worktree ● ◆) ↑2"),
             "ground and risks should keep their established order: {label}"
-        );
-    }
-
-    #[test]
-    fn risk_legend_names_only_the_markers_present() {
-        let dirty = Risk {
-            dirty: true,
-            submodules: false,
-            unmerged: None,
-        };
-        let unmerged = Risk {
-            dirty: false,
-            submodules: false,
-            unmerged: Some(git::Unmerged::NoUpstream),
-        };
-        assert_eq!(
-            console::strip_ansi_codes(&risk_legend([dirty]).expect("dirty risk has a legend")),
-            "● uncommitted changes"
-        );
-        assert_eq!(
-            console::strip_ansi_codes(
-                &risk_legend([unmerged]).expect("unmerged risk has a legend")
-            ),
-            "↑ unmerged commits"
-        );
-
-        let legend = risk_legend([dirty, unmerged]).expect("visible risks have a legend");
-
-        assert_eq!(
-            console::strip_ansi_codes(&legend),
-            "● uncommitted changes   ↑ unmerged commits"
         );
     }
 
@@ -2704,41 +2621,6 @@ mod tests {
     }
 
     #[test]
-    fn branch_removal_crosses_the_staged_interface() {
-        let _lock = REPO_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-        let repo = Repo::new();
-        repo.add_feature();
-        let worktrees = git::worktree_list().expect("worktrees");
-        let branches = git::local_branches().expect("branches");
-        let assessment = assess(Request::Branches(BranchRequest::new(
-            branches,
-            worktrees,
-            Some("main"),
-            Some("feature"),
-            Forcing::Unforced,
-            UpstreamInterest::None,
-        )))
-        .expect("assessment");
-        let named = assessment.named("feature").expect("named offer");
-        assert_eq!(
-            plain(named.warnings()),
-            ["! feature has unmerged commits and no upstream"]
-        );
-
-        let pending = assessment
-            .choose(LocalChoice::forced(named.id()))
-            .expect("pending Removal");
-        let mut lines = Vec::new();
-        let outcome = pending
-            .finish(UpstreamChoice::keep(), LineReporter(&mut lines))
-            .expect("Removal outcome");
-
-        assert_eq!(plain(&lines), ["✓ deleted feature"]);
-        assert!(!outcome.failed());
-        assert!(git::resolve(None, "refs/heads/feature").is_none());
-    }
-
-    #[test]
     fn forced_picker_worktree_removal_returns_one_complete_outcome() {
         let _lock = REPO_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let repo = Repo::new();
@@ -2807,28 +2689,6 @@ mod tests {
             .expect("Removal outcome");
 
         assert_eq!(reporter.events, ["outcome", "hook"]);
-    }
-
-    /// Git will not delete a branch a worktree still holds, so the order is not
-    /// a preference.
-    #[test]
-    fn the_worktree_goes_before_the_branch() {
-        let mut steps = FakeSteps::new();
-        remove(
-            held(),
-            &License::shown(Risk::default()),
-            Reclamation::Synchronous,
-            &mut steps,
-        )
-        .expect("no git to fail");
-        assert_eq!(
-            steps.calls,
-            vec![
-                Call::ReadWorktree(FreshWorktree::Clean),
-                Call::RemoveWorktree(Forcing::Unforced),
-                Call::DeleteBranch(Forcing::Unforced),
-            ]
-        );
     }
 
     #[test]

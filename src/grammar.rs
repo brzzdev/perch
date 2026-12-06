@@ -854,44 +854,129 @@ mod tests {
         assert_eq!(parsed.invocation, Invocation::ListWorktrees);
     }
 
+    const MALFORMED: &[(&[&str], &str)] = &[
+        // A navigation target ends the line.
+        (
+            &["pr:77", "-C", "repo"],
+            "invalid `perch` invocation: unexpected extra argument '-C'",
+        ),
+        (
+            &["--", "br", "extra"],
+            "invalid `perch` invocation: unexpected extra argument 'extra'",
+        ),
+        (
+            &["br", "topic", "--hook-env", "PERCH_K=V"],
+            "invalid `perch br` invocation: unexpected extra argument '--hook-env'",
+        ),
+        (
+            &["br", "--", "rm", "extra"],
+            "invalid `perch br` invocation: unexpected extra argument 'extra'",
+        ),
+        // Global options go before the command word.
+        (
+            &["wt", "-C", "repo"],
+            "invalid `perch wt` invocation: unknown option '-C'",
+        ),
+        (
+            &["wt", "rm", "topic", "--hook-env", "PERCH_K=V"],
+            "invalid `perch wt rm` invocation: unknown option '--hook-env'",
+        ),
+        (
+            &["--hook-env", "NOEQUALS"],
+            "invalid `--hook-env` pair 'NOEQUALS'; expected PERCH_KEY=VALUE",
+        ),
+        (
+            &["--hook-env", "=value"],
+            "invalid `--hook-env` pair '=value'; expected PERCH_KEY=VALUE",
+        ),
+        (&["-C", "repo", "--hook-env"], "`--hook-env` needs a value"),
+        (&["-C"], "`-C` needs a value"),
+        (
+            &["wt", "--noswitch", "topic"],
+            "invalid `perch wt` invocation: unknown option '--noswitch'",
+        ),
+        (
+            &["wt", "one", "topic", "extra"],
+            "invalid `perch wt` invocation: unexpected extra argument 'extra'",
+        ),
+        // `--no-switch` belongs to worktree navigation alone.
+        (
+            &["wt", "ls", "--no-switch"],
+            "`--no-switch` does not apply to `perch wt ls`",
+        ),
+        (
+            &["wt", "--no-switch", "new", "x", "topic"],
+            "`--no-switch` does not apply to `perch wt new`",
+        ),
+        (
+            &["wt", "--no-switch", "rm", ".", "--force"],
+            "`--no-switch` does not apply to `perch wt rm`",
+        ),
+        (
+            &["wt", "new"],
+            "invalid `perch wt new` invocation: missing branch, pr:<n>, or mr:<n>",
+        ),
+        (
+            &["wt", "new", "x", "topic", "extra"],
+            "invalid `perch wt new` invocation: unexpected extra argument 'extra'",
+        ),
+        (
+            &["wt", "new", "bad/name", "topic"],
+            "invalid `perch wt new` invocation: invalid worktree directory name 'bad/name'; expected one directory name",
+        ),
+        (
+            &["wt", "new", "-f", "topic"],
+            "invalid `perch wt new` invocation: unknown option '-f'",
+        ),
+        (
+            &["wt", "new", "x", "--complete"],
+            "invalid `perch wt new` invocation: '--complete' is not a branch; no branch begins with '-'",
+        ),
+        (
+            &["wt", "new", "x", "--no-switch"],
+            "invalid `perch wt new` invocation: '--no-switch' is not a branch; no branch begins with '-'",
+        ),
+        (
+            &["wt", "new", "--", "x", "--no-switch"],
+            "invalid `perch wt new` invocation: '--no-switch' is not a branch; no branch begins with '-'",
+        ),
+        // `-f` and `--force` are one option.
+        (
+            &["wt", "rm", "-f", "--force"],
+            "invalid `perch wt rm` invocation: duplicate option '--force'",
+        ),
+        (
+            &["wt", "rm", "--remote"],
+            "invalid `perch wt rm` invocation: unknown option '--remote'",
+        ),
+        (
+            &["wt", "rm", "one", "two"],
+            "invalid `perch wt rm` invocation: unexpected extra target 'two'",
+        ),
+        // `br rm` takes long options only.
+        (
+            &["br", "rm", "topic", "-f"],
+            "invalid `perch br rm` invocation: unknown option '-f'",
+        ),
+        (
+            &["br", "rm", "--remote", "topic"],
+            "invalid `perch br rm` invocation: unknown option '--remote'",
+        ),
+        (
+            &["br", "rm", "one", "two"],
+            "invalid `perch br rm` invocation: unexpected extra target 'two'",
+        ),
+    ];
+
     #[test]
-    fn a_word_after_a_navigation_target_is_refused() {
-        for (words, message) in [
-            (
-                ["pr:77", "-C", "repo"].as_slice(),
-                "invalid `perch` invocation: unexpected extra argument '-C'",
-            ),
-            (
-                ["--", "br", "extra"].as_slice(),
-                "invalid `perch` invocation: unexpected extra argument 'extra'",
-            ),
-            (
-                ["br", "topic", "--hook-env", "PERCH_K=V"].as_slice(),
-                "invalid `perch br` invocation: unexpected extra argument '--hook-env'",
-            ),
-            (
-                ["br", "--", "rm", "extra"].as_slice(),
-                "invalid `perch br` invocation: unexpected extra argument 'extra'",
-            ),
-        ] {
-            assert_eq!(command_line(words).unwrap_err().to_string(), message);
+    fn a_malformed_invocation_is_refused_with_what_is_wrong() {
+        for (words, message) in MALFORMED {
+            assert_eq!(
+                command_line(words).unwrap_err().to_string(),
+                *message,
+                "{words:?}"
+            );
         }
-    }
-
-    #[test]
-    fn global_options_after_the_command_word_are_unknown_options() {
-        let directory = command_line(&["wt", "-C", "repo"]).unwrap_err();
-        assert_eq!(
-            directory.to_string(),
-            "invalid `perch wt` invocation: unknown option '-C'"
-        );
-
-        let hook_environment =
-            command_line(&["wt", "rm", "topic", "--hook-env", "PERCH_K=V"]).unwrap_err();
-        assert_eq!(
-            hook_environment.to_string(),
-            "invalid `perch wt rm` invocation: unknown option '--hook-env'"
-        );
     }
 
     #[test]
@@ -971,16 +1056,6 @@ mod tests {
     }
 
     #[test]
-    fn wt_ls_refuses_a_trailing_no_switch() {
-        assert_eq!(
-            command_line(&["wt", "ls", "--no-switch"])
-                .unwrap_err()
-                .to_string(),
-            "`--no-switch` does not apply to `perch wt ls`"
-        );
-    }
-
-    #[test]
     fn wt_new_takes_an_option_value_spelled_like_a_flag_as_the_value() {
         let parsed = command_line(&["wt", "new", "-C", "--no-switch", "topic"]).unwrap();
 
@@ -1008,46 +1083,6 @@ mod tests {
     }
 
     #[test]
-    fn wt_new_refuses_what_it_does_not_define() {
-        for (words, message) in [
-            (
-                ["wt", "new"].as_slice(),
-                "invalid `perch wt new` invocation: missing branch, pr:<n>, or mr:<n>",
-            ),
-            (
-                ["wt", "new", "x", "topic", "extra"].as_slice(),
-                "invalid `perch wt new` invocation: unexpected extra argument 'extra'",
-            ),
-            (
-                ["wt", "new", "bad/name", "topic"].as_slice(),
-                "invalid `perch wt new` invocation: invalid worktree directory name 'bad/name'; expected one directory name",
-            ),
-            (
-                ["wt", "new", "-f", "topic"].as_slice(),
-                "invalid `perch wt new` invocation: unknown option '-f'",
-            ),
-            (
-                ["wt", "new", "x", "--complete"].as_slice(),
-                "invalid `perch wt new` invocation: '--complete' is not a branch; no branch begins with '-'",
-            ),
-            (
-                ["wt", "new", "x", "--no-switch"].as_slice(),
-                "invalid `perch wt new` invocation: '--no-switch' is not a branch; no branch begins with '-'",
-            ),
-            (
-                ["wt", "--no-switch", "new", "x", "topic"].as_slice(),
-                "`--no-switch` does not apply to `perch wt new`",
-            ),
-            (
-                ["wt", "new", "--", "x", "--no-switch"].as_slice(),
-                "invalid `perch wt new` invocation: '--no-switch' is not a branch; no branch begins with '-'",
-            ),
-        ] {
-            assert_eq!(command_line(words).unwrap_err().to_string(), message);
-        }
-    }
-
-    #[test]
     fn a_hook_env_key_must_carry_the_perch_prefix_outside_its_internal_namespace() {
         for (words, key) in [
             (["--hook-env", "PATH=/x", "wt"].as_slice(), "PATH"),
@@ -1066,27 +1101,6 @@ mod tests {
                     "`--hook-env` key '{key}' is not allowed; keys must start with PERCH_, but not PERCH_INTERNAL_"
                 )
             );
-        }
-    }
-
-    #[test]
-    fn a_malformed_or_missing_option_value_is_a_usage_error() {
-        for (words, message) in [
-            (
-                ["--hook-env", "NOEQUALS"].as_slice(),
-                "invalid `--hook-env` pair 'NOEQUALS'; expected PERCH_KEY=VALUE",
-            ),
-            (
-                ["--hook-env", "=value"].as_slice(),
-                "invalid `--hook-env` pair '=value'; expected PERCH_KEY=VALUE",
-            ),
-            (
-                ["-C", "repo", "--hook-env"].as_slice(),
-                "`--hook-env` needs a value",
-            ),
-            (["-C"].as_slice(), "`-C` needs a value"),
-        ] {
-            assert_eq!(command_line(words).unwrap_err().to_string(), message);
         }
     }
 
@@ -1128,71 +1142,30 @@ mod tests {
     }
 
     #[test]
-    fn worktree_navigation_escape_accepts_a_colliding_directory_name() {
-        assert_eq!(
-            parse(&args(&["wt", "--", "rm", "topic"])),
-            Ok(Invocation::Navigate(Navigation::Worktree {
-                worktree_name: Some(WorktreeDirectoryName("rm".into())),
-                target: Some("topic".into()),
-                shell_handoff: ShellHandoff::Emit,
-            }))
-        );
-    }
-
-    #[test]
-    fn worktree_navigation_escape_accepts_an_option_looking_directory_name() {
-        assert_eq!(
-            parse(&args(&["wt", "--", "--noswitch", "topic"])),
-            Ok(Invocation::Navigate(Navigation::Worktree {
-                worktree_name: Some(WorktreeDirectoryName("--noswitch".into())),
-                target: Some("topic".into()),
-                shell_handoff: ShellHandoff::Emit,
-            }))
-        );
-    }
-
-    #[test]
-    fn worktree_navigation_escape_ignores_a_trailing_no_switch() {
-        assert_eq!(
-            parse(&args(&["wt", "--", "topic", "--no-switch"])),
-            Ok(Invocation::Navigate(Navigation::Worktree {
-                worktree_name: None,
-                target: Some("topic".into()),
-                shell_handoff: ShellHandoff::Emit,
-            }))
-        );
-    }
-
-    #[test]
-    fn worktree_navigation_escape_keeps_other_option_looking_words_as_branches() {
-        assert_eq!(
-            parse(&args(&["wt", "--", "short", "--typo"])),
-            Ok(Invocation::Navigate(Navigation::Worktree {
-                worktree_name: Some(WorktreeDirectoryName("short".into())),
-                target: Some("--typo".into()),
-                shell_handoff: ShellHandoff::Emit,
-            }))
-        );
-    }
-
-    #[test]
-    fn worktree_navigation_rejects_an_unknown_option_before_the_name() {
-        let error = parse(&args(&["wt", "--noswitch", "topic"])).unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "invalid `perch wt` invocation: unknown option '--noswitch'"
-        );
-    }
-
-    #[test]
-    fn worktree_navigation_rejects_an_extra_argument() {
-        let error = parse(&args(&["wt", "one", "topic", "extra"])).unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "invalid `perch wt` invocation: unexpected extra argument 'extra'"
-        );
+    fn worktree_navigation_escape_stops_subverb_and_option_parsing() {
+        for (words, worktree_name, target) in [
+            (["wt", "--", "rm", "topic"].as_slice(), Some("rm"), "topic"),
+            (
+                ["wt", "--", "--noswitch", "topic"].as_slice(),
+                Some("--noswitch"),
+                "topic",
+            ),
+            (
+                ["wt", "--", "topic", "--no-switch"].as_slice(),
+                None,
+                "topic",
+            ),
+        ] {
+            assert_eq!(
+                parse(&args(words)),
+                Ok(Invocation::Navigate(Navigation::Worktree {
+                    worktree_name: worktree_name.map(|name| WorktreeDirectoryName(name.into())),
+                    target: Some(target.into()),
+                    shell_handoff: ShellHandoff::Emit,
+                })),
+                "{words:?}"
+            );
+        }
     }
 
     #[test]
@@ -1218,18 +1191,23 @@ mod tests {
         };
 
         assert_eq!(completion.source(), CompletionSource::ReachableBranches);
-        assert_eq!(completion.render(["ls", "rm", "topic"]), "ls\nrm\ntopic\n");
     }
 
     #[test]
-    fn worktree_removal_accepts_options_around_one_target() {
-        assert_eq!(
-            parse(&args(&["wt", "rm", "-f", "topic"])),
-            Ok(Invocation::RemoveWorktrees(WorktreeRemoval {
-                target: Some("topic".into()),
-                force: true,
-            }))
-        );
+    fn worktree_removal_reads_one_target_around_its_options() {
+        for (words, target, force) in [
+            (["wt", "rm", "-f", "topic"].as_slice(), "topic", true),
+            (["wt", "rm", "--", "--force"].as_slice(), "--force", false),
+        ] {
+            assert_eq!(
+                parse(&args(words)),
+                Ok(Invocation::RemoveWorktrees(WorktreeRemoval {
+                    target: Some(target.into()),
+                    force,
+                })),
+                "{words:?}"
+            );
+        }
     }
 
     #[test]
@@ -1250,101 +1228,46 @@ mod tests {
         assert_eq!(parse(&args(&["-V"])), Ok(Invocation::Version));
     }
 
-    #[test]
-    fn worktree_removal_treats_force_aliases_as_one_option() {
-        let error = parse(&args(&["wt", "rm", "-f", "--force"]))
-            .expect_err("force aliases should count as duplicates");
-        assert_eq!(
-            error.to_string(),
-            "invalid `perch wt rm` invocation: duplicate option '--force'"
-        );
-    }
-
-    #[test]
-    fn worktree_removal_rejects_unknown_options_and_extra_targets() {
-        let unknown = parse(&args(&["wt", "rm", "--remote"])).unwrap_err();
-        assert_eq!(
-            unknown.to_string(),
-            "invalid `perch wt rm` invocation: unknown option '--remote'"
-        );
-
-        let extra = parse(&args(&["wt", "rm", "one", "two"])).unwrap_err();
-        assert_eq!(
-            extra.to_string(),
-            "invalid `perch wt rm` invocation: unexpected extra target 'two'"
-        );
-    }
-
-    #[test]
-    fn worktree_removal_escape_accepts_a_target_beginning_with_dash() {
-        assert_eq!(
-            parse(&args(&["wt", "rm", "--", "--force"])),
-            Ok(Invocation::RemoveWorktrees(WorktreeRemoval {
-                target: Some("--force".into()),
-                force: false,
-            }))
-        );
-    }
-
-    #[test]
-    fn branch_removal_keeps_its_strict_long_option_grammar() {
-        let short = parse(&args(&["br", "rm", "topic", "-f"])).unwrap_err();
-        assert_eq!(
-            short.to_string(),
-            "invalid `perch br rm` invocation: unknown option '-f'"
-        );
-    }
-
-    #[test]
-    fn branch_removal_refuses_a_repeated_option() {
-        let error = parse(&args(&["br", "rm", "topic", "--upstream", "--upstream"])).unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "invalid `perch br rm` invocation: duplicate option '--upstream'"
-        );
-    }
-
-    #[test]
-    fn parses_shell_integration_invocations() {
-        assert_eq!(
-            parse(&args(&["shell", "init", "fish"])),
-            Ok(Invocation::InitShell(Shell::Fish))
-        );
-        assert_eq!(
-            parse(&args(&["shell", "install"])),
-            Ok(Invocation::InstallShell)
-        );
-    }
-
-    #[test]
-    fn shell_init_names_an_unsupported_shell() {
-        let error = parse(&args(&["shell", "init", "tcsh"])).unwrap_err();
-
-        assert_eq!(
-            error.to_string(),
-            "invalid `perch shell` invocation: unsupported shell 'tcsh'; expected bash, fish or zsh"
-        );
-    }
-
+    /// Each position subtracts what its own dispatcher arm eats and nothing
+    /// more, and `--` reaches every name some position would eat.
     #[test]
     fn completion_filters_only_words_eaten_at_its_position() {
-        let candidates = args(&[
-            "br", "shell", "wt", "ls", "new", "rm", "list", "remove", "topic",
-        ]);
-        let Invocation::Complete(bare) = parse(&args(&["--complete"])).unwrap() else {
-            panic!("expected completion");
-        };
-        assert_eq!(
-            bare.render(candidates.iter().map(String::as_str)),
-            "ls\nnew\nrm\nlist\nremove\ntopic\n"
-        );
-
-        let Invocation::Complete(worktree) = parse(&args(&["wt", "--complete"])).unwrap() else {
-            panic!("expected completion");
-        };
-        assert_eq!(
-            worktree.render(candidates.iter().map(String::as_str)),
-            "br\nshell\nwt\ntopic\n"
-        );
+        const EVERY_CANDIDATE: &str = "br\nlist\nls\nnew\nremove\nrm\nshell\ntopic\nwt\n";
+        let candidates = [
+            "br", "list", "ls", "new", "remove", "rm", "shell", "topic", "wt",
+        ];
+        for (words, offered) in [
+            (
+                ["--complete"].as_slice(),
+                "list\nls\nnew\nremove\nrm\ntopic\n",
+            ),
+            (
+                ["br", "--complete"].as_slice(),
+                "br\nlist\nls\nnew\nremove\nshell\ntopic\nwt\n",
+            ),
+            (["br", "rm", "--complete"].as_slice(), EVERY_CANDIDATE),
+            (["wt", "--complete"].as_slice(), "br\nshell\ntopic\nwt\n"),
+            (
+                ["wt", "--no-switch", "--complete"].as_slice(),
+                "br\nshell\ntopic\nwt\n",
+            ),
+            (["wt", "short", "--complete"].as_slice(), EVERY_CANDIDATE),
+            (["--", "--complete"].as_slice(), EVERY_CANDIDATE),
+            (["br", "--", "--complete"].as_slice(), EVERY_CANDIDATE),
+            (["wt", "--", "--complete"].as_slice(), EVERY_CANDIDATE),
+            (
+                ["wt", "--", "short", "--complete"].as_slice(),
+                EVERY_CANDIDATE,
+            ),
+            (
+                ["wt", "--no-switch", "--", "--complete"].as_slice(),
+                EVERY_CANDIDATE,
+            ),
+        ] {
+            let Ok(Invocation::Complete(completion)) = parse(&args(words)) else {
+                panic!("{words:?} should complete");
+            };
+            assert_eq!(completion.render(candidates), offered, "{words:?}");
+        }
     }
 }

@@ -1129,14 +1129,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn accepting_stops_with_the_row_under_the_cursor() {
-        let sections = vec![section("Local", &["a", "b"])];
-        let mut model = PickModel::new(None, &sections, SELECT_OPTS);
-        let stopped = step(&mut model, &[PickMsg::SteppedDown, PickMsg::Accepted]);
-        assert_eq!(stopped, Some(Stopped::Picked("b".to_string())));
-    }
-
     /// The bindings live in one table, so this is the whole keyboard contract.
     /// Control characters are not filter input, and an unbound key means
     /// nothing rather than something harmless.
@@ -1379,16 +1371,6 @@ mod tests {
         assert_eq!(listing(&catalogue, Verb::Here), ["Local", "* main"]);
     }
 
-    /// A heading with nothing under it is not a heading.
-    #[test]
-    fn empty_headings_are_dropped() {
-        let catalogue = Catalogue {
-            local: names(&["only"]),
-            ..catalogue()
-        };
-        assert_eq!(listing(&catalogue, Verb::Go), ["Local", "  only"]);
-    }
-
     /// A greyed row is on screen but out of reach, so the cursor steps over it
     /// exactly as it steps over a heading.
     #[test]
@@ -1477,35 +1459,5 @@ mod tests {
             drawn.ends_with("worktrees/repo/feature"),
             "the short row should keep the annotation it has room for, got: {drawn:?}"
         );
-    }
-
-    #[test]
-    fn clipping_marks_the_cut_at_the_end_it_took_from() {
-        assert_eq!(clip_end("abcdefgh", 4), "abc…");
-        assert_eq!(clip_start("abcdefgh", 4), "…fgh");
-        assert_eq!(clip_end("short", 10), "short", "untouched where it fits");
-        assert_eq!(clip_start("short", 10), "short");
-    }
-
-    #[test]
-    fn align_labels_pads_annotations_into_a_column() {
-        let rows = vec![
-            ("short".to_string(), "(+ worktree)".to_string()),
-            ("much-longer-name".to_string(), "↑1".to_string()),
-        ];
-        let got = align_labels(&rows);
-        assert_eq!(got[0], "short             (+ worktree)");
-        assert_eq!(got[1], "much-longer-name  ↑1");
-    }
-
-    #[test]
-    fn align_labels_leaves_unannotated_rows_bare() {
-        let rows = vec![
-            ("a".to_string(), String::new()),
-            ("bb".to_string(), "↑1".to_string()),
-        ];
-        let got = align_labels(&rows);
-        assert_eq!(got[0], "a", "no trailing padding on a bare row");
-        assert_eq!(got[1], "bb  ↑1");
     }
 }

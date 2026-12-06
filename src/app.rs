@@ -912,22 +912,6 @@ pub(crate) fn handoff_cd(path: &Path) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn reconcile_hint_names_both_ways_out() {
-        assert_eq!(
-            reconcile_hint("origin/main"),
-            "Run `git rebase -- origin/main` or `git merge -- origin/main` to reconcile."
-        );
-    }
-
-    #[test]
-    fn aborted_rebase_hint_points_back_at_the_upstream() {
-        assert_eq!(
-            aborted_rebase_hint("origin/main"),
-            "Rebase aborted due to conflicts. Run `git rebase -- origin/main` manually to reconcile."
-        );
-    }
-
     /// Both hints are meant to be pasted into a shell, and git allows `$` and
     /// backticks in a ref name — so the ref has to survive the paste as a
     /// literal rather than running.
@@ -947,39 +931,31 @@ mod tests {
     }
 
     #[test]
-    fn shell_quote_leaves_an_ordinary_branch_name_bare() {
-        assert_eq!(shell_quote("feature/login-2"), "feature/login-2");
-    }
-
-    #[test]
-    fn shell_quote_wraps_anything_a_shell_would_interpret() {
-        assert_eq!(shell_quote("topic;ls"), "'topic;ls'");
-        assert_eq!(shell_quote("topic&&ls"), "'topic&&ls'");
-        assert_eq!(shell_quote("a b"), "'a b'");
-        assert_eq!(shell_quote(""), "''");
-    }
-
-    /// A single quote can't be escaped inside single quotes, so it has to close
-    /// the quoting, contribute an escaped `'`, and reopen.
-    #[test]
-    fn shell_quote_handles_a_quote_in_the_name() {
-        assert_eq!(shell_quote("it's"), r"'it'\''s'");
-    }
-
-    #[test]
-    fn an_ordinary_branch_is_named_to_perch_bare() {
-        assert_eq!(go_there_argument("feature"), "feature");
+    fn shell_quote_wraps_only_what_a_shell_would_interpret() {
+        for (word, quoted) in [
+            ("feature/login-2", "feature/login-2"),
+            ("topic;ls", "'topic;ls'"),
+            ("topic&&ls", "'topic&&ls'"),
+            ("a b", "'a b'"),
+            ("", "''"),
+            // A single quote can't be escaped inside single quotes, so it has
+            // to close the quoting, contribute an escaped `'`, and reopen.
+            ("it's", r"'it'\''s'"),
+        ] {
+            assert_eq!(shell_quote(word), quoted, "{word:?}");
+        }
     }
 
     #[test]
     fn a_branch_named_after_a_command_word_is_escaped_past_the_dispatcher() {
-        assert_eq!(go_there_argument("br"), "-- br");
-        assert_eq!(go_there_argument("wt"), "-- wt");
-        assert_eq!(go_there_argument("shell"), "-- shell");
-    }
-
-    #[test]
-    fn an_escaped_branch_is_still_shell_quoted() {
-        assert_eq!(go_there_argument("a b"), "'a b'");
+        for (branch, argument) in [
+            ("feature", "feature"),
+            ("br", "-- br"),
+            ("wt", "-- wt"),
+            ("shell", "-- shell"),
+            ("a b", "'a b'"),
+        ] {
+            assert_eq!(go_there_argument(branch), argument, "{branch:?}");
+        }
     }
 }

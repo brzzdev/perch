@@ -2975,7 +2975,17 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     let ticked = add_worktree(&work, &parent, "ticked");
     fs::write(ticked.join("discard"), "selected").unwrap();
     let published = add_worktree(&work, &parent, "published");
-    let unticked = add_worktree(&work, &parent, "unticked");
+    let unticked = ticked.with_file_name("unticked");
+    git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "--force",
+            unticked.to_str().unwrap(),
+            "ticked",
+        ],
+    );
     fs::write(unticked.join("mine"), "keep").unwrap();
     git(&work, &["config", "status.showUntrackedFiles", "no"]);
     commit_in(&work, "advance", "advance the anchor");
@@ -2996,6 +3006,13 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     let raw = session.finish();
     let text = String::from_utf8_lossy(&raw);
     assert!(text.contains('◆') && !text.contains("[ ] safe"), "{text}");
+    for path in [&ticked, &unticked] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains("[ ] ticked") && line.contains(path.to_str().unwrap())),
+            "{text}"
+        );
+    }
     assert!(!safe.exists() && feature.join("new").exists(), "{text}");
     assert!(moved.join("outside").exists(), "{text}");
     assert!(gone.join("unique").exists(), "{text}");
@@ -3032,6 +3049,37 @@ fn wt_prune_preserves_a_paused_rebases_autostash() {
     assert_eq!(
         fs::read_to_string(path.join("file.txt")).unwrap(),
         "unsaved"
+    );
+}
+
+#[test]
+fn wt_prune_keeps_a_missing_branch_published_only_in_the_main_config() {
+    let (_bare, parent, work) = setup_with_parent();
+    let caller = add_worktree(&work, &parent, "caller");
+    let topic = add_worktree(&work, &parent, "topic");
+    commit_in(&topic, "unique", "only on topic");
+    git(&topic, &["push", "origin", "topic"]);
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
+    git(
+        &work,
+        &["config", "--worktree", "branch.topic.remote", "origin"],
+    );
+    git(
+        &work,
+        &[
+            "config",
+            "--worktree",
+            "branch.topic.merge",
+            "refs/heads/topic",
+        ],
+    );
+    fs::remove_dir_all(topic).unwrap();
+
+    let output = perch_args(&caller, &["wt", "prune"]);
+    assert!(
+        output.status.success() && local_branch_exists(&work, "topic"),
+        "{}",
+        stderr_str(&output)
     );
 }
 

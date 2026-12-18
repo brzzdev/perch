@@ -483,19 +483,23 @@ fn copy_preview_config(dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
-fn preview_fetch(dir: &Path, remote: &str, root: &Path) -> FetchOutcome {
-    let mut command = git_cmd(Some(dir));
-    command
-        .arg("-C")
-        .arg(root)
-        .arg("--git-dir")
-        .arg(dir.join(".git"))
-        .args([
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "fetch.recurseSubmodules=false",
-        ]);
+fn prune_fetch(preview: Option<&Path>, remote: &str, root: &Path) -> FetchOutcome {
+    let mut command = git_cmd(preview);
+    // Automatic maintenance can prune missing registrations before we inspect their indexes.
+    command.args(["-c", "maintenance.auto=false"]);
+    if let Some(dir) = preview {
+        command
+            .arg("-C")
+            .arg(root)
+            .arg("--git-dir")
+            .arg(dir.join(".git"))
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "fetch.recurseSubmodules=false",
+            ]);
+    }
     fetch_with(command, remote)
 }
 
@@ -1224,6 +1228,7 @@ pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
 pub(crate) struct Prune {
     config: Vec<String>,
     pub fetch: FetchOutcome,
+    main_config: Option<Vec<String>>,
     pub remote: String,
     url: Option<String>,
     pub worktrees: Vec<Worktree>,
@@ -1237,16 +1242,19 @@ impl Prune {
         let root = Path::new(root.trim_end_matches('\n'));
         let config = config_entries(None);
         let url = fetch_url(None, root, &remote);
-        let fetch = match preview {
-            Some(dir) => preview_fetch(dir, &remote, root),
-            None => fetch(None, &remote),
-        };
+        let fetch = prune_fetch(preview, &remote, root);
+        let worktrees = worktree_list()?;
+        let main_config = worktrees
+            .first()
+            .filter(|main| main.path != root)
+            .map(|main| config_entries(Some(&main.path)));
         Ok(Self {
             config,
             fetch,
+            main_config,
             remote,
             url,
-            worktrees: worktree_list()?,
+            worktrees,
         })
     }
 
@@ -1255,32 +1263,34 @@ impl Prune {
         let Some(name) = wt.branch.as_deref() else {
             return true;
         };
+        if self.config.is_empty() {
+            return false;
+        }
         let config = config_entries(Some(admin));
-        if config.is_empty()
-            || self.config.is_empty()
-            || config
-                .iter()
-                .any(|entry| config_key(entry) == "perch.keep" && config_value(entry) == Some(name))
-        {
-            return false;
-        }
-        let tracks = |entry: &&String| matches!(branch_config_key(config_key(entry)), Some((branch, "remote" | "merge")) if branch == name);
-        let mut tracking = config.iter().filter(tracks).peekable();
-        let tracked = tracking.peek().is_some();
-        if !tracking.eq(self.config.iter().filter(tracks)) {
-            return false;
-        }
-        if !tracked {
-            return true;
-        }
-        let fetch = format!("remote.{}.fetch", self.remote);
-        let mapping = |entry: &&String| config_key(entry) == fetch;
-        config
+        let tracked = config
             .iter()
-            .filter(mapping)
-            .eq(self.config.iter().filter(mapping))
-            && self.url.is_some()
-            && self.url == fetch_url(Some(admin), &wt.path, &self.remote)
+            .any(|entry| branch_config_key(config_key(entry)) == Some((name, "remote")));
+        let fetch = format!("remote.{}.fetch", self.remote);
+        let tracking = |entry: &&String| {
+            let key = config_key(entry);
+            (tracked && key == fetch)
+                || matches!(branch_config_key(key), Some((branch, "remote" | "merge")) if branch == name)
+        };
+        for other in self.main_config.iter().chain([&config]) {
+            if other.is_empty()
+                || other.iter().any(|entry| {
+                    config_key(entry) == "perch.keep" && config_value(entry) == Some(name)
+                })
+                || !other
+                    .iter()
+                    .filter(tracking)
+                    .eq(self.config.iter().filter(tracking))
+            {
+                return false;
+            }
+        }
+        !tracked
+            || (self.url.is_some() && self.url == fetch_url(Some(admin), &wt.path, &self.remote))
     }
 }
 
@@ -1480,7 +1490,9 @@ impl Worktree {
             || self.locked
             || worktrees
                 .iter()
-                .any(|other| other.path != self.path && other.path.starts_with(&self.path))
+                .filter(|other| other.path.starts_with(&self.path))
+                .count()
+                != 1
         {
             return None;
         }

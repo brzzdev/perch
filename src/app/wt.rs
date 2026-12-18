@@ -290,7 +290,7 @@ fn prune_choice(
             } else {
                 "Would keep"
             };
-            eprintln!("{action} {}", assessment.worktree_label(offer));
+            eprintln!("{action} {}", offer.label);
         } else if automatic {
             ids.push(offer.id());
         } else {
@@ -314,7 +314,7 @@ fn prune_choice(
             );
         } else {
             for offer in risky {
-                eprintln!("Kept {}", assessment.worktree_label(offer));
+                eprintln!("Kept {}", offer.label);
             }
         }
     }
@@ -681,7 +681,7 @@ fn removable(worktrees: &[git::Worktree]) -> impl Iterator<Item = &git::Worktree
     worktrees.iter().filter(|w| !w.is_main)
 }
 
-fn main_of(worktrees: &[git::Worktree]) -> AppResult<&git::Worktree> {
+pub(super) fn main_of(worktrees: &[git::Worktree]) -> AppResult<&git::Worktree> {
     worktrees
         .iter()
         .find(|w| w.is_main)

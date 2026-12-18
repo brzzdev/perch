@@ -196,7 +196,7 @@ pub(crate) struct LocalId(usize);
 pub(crate) struct Offer {
     id: LocalId,
     name: String,
-    label: String,
+    pub(super) label: String,
     selected: bool,
     disabled: bool,
 }
@@ -357,13 +357,6 @@ impl Assessment {
 
     pub(crate) fn offer(&self, id: LocalId) -> &Offer {
         &self.offers[id.0]
-    }
-
-    pub(crate) fn worktree_label(&self, offer: &Offer) -> String {
-        match &self.locals[offer.id.0].target {
-            OwnedTarget::Held { path, .. } => format!("{}  {}", offer.label, display_path(path)),
-            _ => offer.label.clone(),
-        }
     }
 
     pub(crate) fn risky(&self, id: LocalId) -> bool {
@@ -1388,14 +1381,7 @@ fn build_worktree_assessment(
     mut worktree_dirty: impl FnMut(&Path) -> bool,
     mut worktree_submodules: impl FnMut(&Path) -> bool,
 ) -> AppResult<Assessment> {
-    let main_worktree = request
-        .worktrees
-        .iter()
-        .find(|worktree| worktree.is_main)
-        .ok_or_else(|| Error::Git {
-            command: "worktree list".into(),
-            message: "no main worktree found".into(),
-        })?;
+    let main_worktree = super::wt::main_of(&request.worktrees)?;
     let main = main_worktree.path.clone();
     let remote = git::current_remote(None, main_worktree.branch.as_deref());
     let removable: Vec<(git::Worktree, bool)> = request
@@ -1471,7 +1457,12 @@ fn build_worktree_assessment(
         .map(|(index, label)| Offer {
             id: LocalId(index),
             name: locals[index].target.offer_name(),
-            label,
+            label: match &locals[index].target {
+                OwnedTarget::Held { path, .. } if request.prune.is_some() => {
+                    format!("{label}  {}", display_path(path))
+                }
+                _ => label,
+            },
             selected: false,
             disabled: false,
         })

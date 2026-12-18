@@ -31,6 +31,14 @@ struct Risk {
 }
 
 impl Risk {
+    fn missing(admin: &Path) -> Self {
+        Self {
+            dirty: git::index_dirty(admin),
+            submodules: admin.join("modules").try_exists().unwrap_or(true),
+            unmerged: None,
+        }
+    }
+
     /// The picker markers for this indivisible safety judgement. Keeping the
     /// rendering here stops dirtiness and mergedness travelling as loose facts.
     fn markers(self) -> String {
@@ -124,7 +132,7 @@ impl BranchRequest {
 }
 
 pub(crate) struct WorktreeRequest {
-    missing_modules: HashSet<PathBuf>,
+    missing: HashMap<PathBuf, PathBuf>,
     preview: Option<PathBuf>,
     worktrees: Vec<git::Worktree>,
     /// The directory perch runs in, which `.` names.
@@ -145,7 +153,7 @@ impl WorktreeRequest {
     ) -> Self {
         Self {
             worktrees,
-            missing_modules: HashSet::new(),
+            missing: HashMap::new(),
             preview: None,
             shell_directory: cwd.clone(),
             cwd,
@@ -154,9 +162,9 @@ impl WorktreeRequest {
         }
     }
 
-    pub(crate) fn for_prune(self, dir: Option<&Path>, missing_modules: HashSet<PathBuf>) -> Self {
+    pub(crate) fn for_prune(self, dir: Option<&Path>, missing: HashMap<PathBuf, PathBuf>) -> Self {
         Self {
-            missing_modules,
+            missing,
             preview: dir.map(Path::to_path_buf),
             ..self
         }
@@ -238,9 +246,9 @@ enum RequestKind {
     Worktrees,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Reclamation {
     Background,
+    PruneDetached(String),
     Synchronous,
 }
 
@@ -560,34 +568,30 @@ struct PlannedLocal {
 }
 
 impl PlannedLocal {
-    fn still_eligible(&self, remote: &str, path: &Path) -> AppResult<bool> {
+    fn prune_reclamation(&self, remote: &str, path: &Path) -> AppResult<Option<Reclamation>> {
         let worktrees = git::worktree_list()?;
         let Some(wt) = worktrees.iter().find(|wt| wt.path == path) else {
-            return Ok(false);
+            return Ok(None);
         };
-        if wt.is_main
-            || wt.locked
-            || wt.branch.as_deref() != self.target.name()
-            || contains_worktree(&worktrees, path)
-        {
-            return Ok(false);
+        let Some(admin) = wt.prune_registration(&git::common_dir()?.canonicalize()?, &worktrees)
+        else {
+            return Ok(None);
+        };
+        if wt.branch.as_deref() != self.target.name() || !wt.still_qualifies(remote)? {
+            return Ok(None);
         }
-        let Some(admin) = wt.registration(&git::common_dir()?.canonicalize()?) else {
-            return Ok(false);
-        };
         if wt.prunable
-            && matches!(
-                self.license.worktree,
-                WorktreeLicense::Shown {
-                    submodules: false,
-                    ..
-                }
-            )
-            && admin.join("modules").try_exists()?
+            && let WorktreeLicense::Shown { dirty, submodules } = self.license.worktree
         {
-            return Ok(false);
+            let risk = Risk::missing(&admin);
+            if (risk.dirty && !dirty) || (risk.submodules && !submodules) {
+                return Ok(None);
+            }
         }
-        Ok(git::sweep(None, remote)?.qualifies(None, wt))
+        if wt.branch.is_none() {
+            return Ok(wt.head.clone().map(Reclamation::PruneDetached));
+        }
+        Ok(Some(Reclamation::Background))
     }
 }
 
@@ -813,21 +817,23 @@ impl Pending {
             failed: false,
             handoff,
         };
-        let reclamation = if self.kind == RequestKind::Worktrees {
-            Reclamation::Background
-        } else {
-            Reclamation::Synchronous
-        };
         for local in self.locals {
-            if let Some(remote) = &self.prune_remote
+            let reclamation = if let Some(remote) = &self.prune_remote
                 && let Some(path) = local.target.path()
-                && !local
-                    .still_eligible(remote, path)
-                    .map_err(|e| FinishFailure::new(e, None))?
             {
-                reporter.emit(format!("Kept {} (worktree changed)", display_path(path)));
-                continue;
-            }
+                let Some(reclamation) = local
+                    .prune_reclamation(remote, path)
+                    .map_err(|e| FinishFailure::new(e, None))?
+                else {
+                    reporter.emit(format!("Kept {} (worktree changed)", display_path(path)));
+                    continue;
+                };
+                reclamation
+            } else if self.kind == RequestKind::Worktrees {
+                Reclamation::Background
+            } else {
+                Reclamation::Synchronous
+            };
             let display_name = local.target.name().unwrap_or("this worktree");
             if let Some(error) = local.preparation_failure {
                 reporter.emit(format!(
@@ -1389,17 +1395,15 @@ fn build_worktree_assessment(
     let (mut raw, mut locals) = (Vec::new(), Vec::new());
     for (index, (worktree, contains_cwd)) in removable.into_iter().enumerate() {
         let contains_shell = contains_dir(&worktree, request.shell_directory.as_deref());
-        let assess_worktree = !worktree.prunable && reachable(index);
         let (unmerged, proof) = judgement.of(worktree.branch.as_deref());
-        let risk = Risk {
-            // INVARIANT: Named assessments never render an unassessed worktree
-            // risk. Non-target rows are unreachable, and --force consumes no
-            // warnings.
-            dirty: assess_worktree && worktree_dirty(&worktree.path),
-            submodules: request.missing_modules.contains(&worktree.path)
-                || (assess_worktree && worktree_submodules(&worktree.path)),
-            unmerged,
-        };
+        let mut risk = Risk::default();
+        if let Some(admin) = request.missing.get(&worktree.path) {
+            risk = Risk::missing(admin);
+        } else if !worktree.prunable && reachable(index) {
+            risk.dirty = worktree_dirty(&worktree.path);
+            risk.submodules = worktree_submodules(&worktree.path);
+        }
+        risk.unmerged = unmerged;
         raw.push((
             worktree_row_name(&worktree, current == Some(LocalId(index))),
             risk.markers(),
@@ -1444,12 +1448,6 @@ fn build_worktree_assessment(
         worktree_target,
         upstream: UpstreamInterest::None,
     })
-}
-
-pub(super) fn contains_worktree(worktrees: &[git::Worktree], path: &Path) -> bool {
-    worktrees
-        .iter()
-        .any(|other| other.path != path && other.path.starts_with(path))
 }
 
 pub(super) fn contains_dir(worktree: &git::Worktree, dir: Option<&Path>) -> bool {
@@ -1787,7 +1785,10 @@ fn remove<'a>(
                 let state = steps.worktree_state(path);
                 steps.remove_worktree(path, worktree_forcing(state, license.worktree))?
             }
-            Reclamation::Background => remove_worktree_in_background(path, license, steps)?,
+            Reclamation::Background => remove_worktree_in_background(path, license, None, steps)?,
+            Reclamation::PruneDetached(head) => {
+                remove_worktree_in_background(path, license, Some(&head), steps)?
+            }
         };
         report.worktree = Some(worktree);
         if !report.worktree_removed() {
@@ -1852,6 +1853,7 @@ fn worktree_forcing(state: FreshWorktree, license: WorktreeLicense) -> Forcing {
 fn remove_worktree_in_background(
     path: &Path,
     license: &License,
+    detached_head: Option<&str>,
     steps: &mut impl Steps,
 ) -> AppResult<git::WorktreeRemoveOutcome> {
     let state = steps.worktree_state(path);
@@ -1865,12 +1867,24 @@ fn remove_worktree_in_background(
         | FreshWorktree::Missing
         | FreshWorktree::SubmodulesUnreadable => false,
     };
+    let deregister = |steps: &mut dyn Steps, forcing| {
+        if let Some(head) = detached_head
+            && !git::worktree_list()?.iter().any(|wt| {
+                wt.path == path && wt.branch.is_none() && wt.head.as_deref() == Some(head)
+            })
+        {
+            return Ok(git::WorktreeRemoveOutcome::Failed(
+                "detached HEAD changed".into(),
+            ));
+        }
+        steps.remove_worktree(path, forcing)
+    };
     if !may_stage {
-        return steps.remove_worktree(path, fallback_forcing);
+        return deregister(steps, fallback_forcing);
     }
 
     let staged = steps.stage_worktree(path)?;
-    let removal = steps.remove_worktree(path, Forcing::Unforced);
+    let removal = deregister(steps, Forcing::Unforced);
     match removal {
         Ok(git::WorktreeRemoveOutcome::Removed) => {
             // Deregistration is the Removal boundary. The durable staged record

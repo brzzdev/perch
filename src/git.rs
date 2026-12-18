@@ -408,7 +408,14 @@ fn copy_preview_config(git_dir: &Path) -> AppResult<()> {
         if !matches!(scope, "local" | "worktree")
             || key.starts_with("include.")
             || key.starts_with("includeif.")
-            || matches!(key, "core.worktree" | "core.hookspath" | "core.bare")
+            || matches!(
+                key,
+                "core.bare"
+                    | "core.hookspath"
+                    | "core.repositoryformatversion"
+                    | "core.worktree"
+                    | "extensions.refstorage"
+            )
         {
             continue;
         }
@@ -1021,16 +1028,14 @@ impl BranchRef<'_> {
     }
 }
 
-/// Every local branch's ref state. Refs are shared across worktrees, so this is
-/// independent of which one the caller is standing in.
-fn read_branch_refs(dir: Option<&Path>) -> AppResult<String> {
+fn read_branch_refs(dir: Option<&Path>, pattern: &str) -> AppResult<String> {
     run_in(
         dir,
         &[
             "for-each-ref",
-            "--format=%(refname:short)%09%(objectname)%09%(upstream:remoteref)%09\
+            "--format=%(refname:strip=2)%09%(objectname)%09%(upstream:remoteref)%09\
          %(upstream:track,nobracket)",
-            "refs/heads/",
+            pattern,
         ],
     )
 }
@@ -1179,19 +1184,19 @@ fn stale_from(
 /// [ADR 0002](../docs/adr/0002-staleness-is-anchored-to-the-default-branch.md)
 /// records why that is accepted rather than guessed at.
 pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
-    Ok(sweep(None, remote)?.stale)
+    Ok(sweep(None, remote, None)?.stale)
 }
 
 pub(crate) struct Sweep {
     anchor: Option<String>,
-    kept: HashSet<String>,
+    protected: HashSet<String>,
     stale: Vec<StaleBranch>,
 }
 
 impl Sweep {
     pub(crate) fn qualifies(&self, dir: Option<&Path>, wt: &Worktree) -> bool {
         match &wt.branch {
-            Some(name) if wt.prunable => !self.kept.contains(name),
+            Some(name) if wt.prunable => !self.protected.contains(name),
             Some(name) => self.stale.iter().any(|branch| branch.name == *name),
             None => match (&wt.head, &self.anchor) {
                 (Some(head), Some(tip)) => {
@@ -1203,12 +1208,13 @@ impl Sweep {
     }
 }
 
-pub(crate) fn sweep(dir: Option<&Path>, remote: &str) -> AppResult<Sweep> {
-    let current = current_branch(None)?;
-    let keep = kept_branches(remote);
+pub(crate) fn sweep(dir: Option<&Path>, remote: &str, only: Option<&str>) -> AppResult<Sweep> {
+    let mut protected = kept_branches(remote);
+    protected.extend(current_branch(None)?);
 
-    let refs_output = read_branch_refs(dir)?;
-    let config_output = read_upstream_config().unwrap_or_default();
+    let pattern = format!("refs/heads/{}", only.unwrap_or_default());
+    let refs_output = read_branch_refs(dir, &pattern)?;
+    let config_output = read_upstream_config()?;
     let refs = branch_refs(&refs_output);
     let unfetched: HashSet<&str> = unfetched_upstreams(&refs, &config_output)
         .into_keys()
@@ -1220,10 +1226,11 @@ pub(crate) fn sweep(dir: Option<&Path>, remote: &str) -> AppResult<Sweep> {
             run_in(
                 dir,
                 &[
-                    "branch",
-                    "--format=%(refname:short)",
+                    "for-each-ref",
+                    "--format=%(refname:strip=2)",
                     "--merged",
                     anchor_ref,
+                    &pattern,
                 ],
             )?,
             rev_parse(dir, anchor_ref)?,
@@ -1237,12 +1244,21 @@ pub(crate) fn sweep(dir: Option<&Path>, remote: &str) -> AppResult<Sweep> {
 
     let mut branches = stale_from(&refs, &unfetched, &merged, anchor.as_ref());
 
-    branches.retain(|b| current.as_deref() != Some(&b.name) && !keep.contains(&b.name));
+    branches.retain(|b| !protected.contains(&b.name));
+    protected.extend(unfetched.into_iter().map(str::to_owned));
+    for (name, branch) in refs {
+        if !branch.gone()
+            && !branch.upstream_branch.is_empty()
+            && !anchor.as_ref().is_some_and(|a| branch.tracks(a.branch))
+        {
+            protected.insert(name.to_owned());
+        }
+    }
     branches.sort_by(|a, b| a.name.cmp(&b.name));
     branches.dedup_by(|a, b| a.name == b.name);
     Ok(Sweep {
         anchor: resolved.map(|_| anchor_tip),
-        kept: keep,
+        protected,
         stale: branches,
     })
 }
@@ -1301,8 +1317,29 @@ pub struct Worktree {
 }
 
 impl Worktree {
+    pub(crate) fn still_qualifies(&self, remote: &str) -> AppResult<bool> {
+        if let Some(branch) = &self.branch {
+            return Ok(sweep(None, remote, Some(branch))?.qualifies(None, self));
+        }
+        let Some((anchor, _)) = merged_anchor(None, remote) else {
+            return Ok(false);
+        };
+        Ok(self
+            .head
+            .as_ref()
+            .is_some_and(|head| run(&["merge-base", "--is-ancestor", head, &anchor]).is_ok()))
+    }
+
     // A registration can outlive its checkout and the path can become a different repository.
-    pub(crate) fn registration(&self, common: &Path) -> Option<PathBuf> {
+    pub(crate) fn prune_registration(&self, common: &Path, worktrees: &[Self]) -> Option<PathBuf> {
+        if self.is_main
+            || self.locked
+            || worktrees
+                .iter()
+                .any(|other| other.path != self.path && other.path.starts_with(&self.path))
+        {
+            return None;
+        }
         let registrations = common.join("worktrees");
         let gitfile = self.path.join(".git");
         if self.prunable {
@@ -1387,6 +1424,20 @@ pub fn worktree_list_in(dir: Option<&Path>) -> AppResult<Vec<Worktree>> {
     }
     worktrees.extend(current);
     Ok(worktrees)
+}
+
+pub(crate) fn index_dirty(admin: &Path) -> bool {
+    !git_cmd(Some(admin))
+        .args([
+            "--git-dir=.",
+            "diff-index",
+            "--cached",
+            "--quiet",
+            "HEAD",
+            "--",
+        ])
+        .output()
+        .is_ok_and(|output| output.status.success())
 }
 
 /// True if the worktree at `path` has uncommitted changes (tracked edits or
@@ -1609,8 +1660,8 @@ fn unfetched_upstreams<'a>(
 /// removed would report its own branch as merged and skip the warning it exists
 /// to give.
 pub fn unmerged_branches(dir: Option<&Path>) -> AppResult<Refusals> {
-    let merged_output = run_in(dir, &["branch", "--format=%(refname:short)", "--merged"])?;
-    let refs_output = read_branch_refs(dir)?;
+    let merged_output = run_in(dir, &["branch", "--format=%(refname:strip=2)", "--merged"])?;
+    let refs_output = read_branch_refs(dir, "refs/heads/")?;
     let config_output = read_upstream_config().unwrap_or_default();
     let refs = branch_refs(&refs_output);
     let unfetched = unfetched_upstreams(&refs, &config_output);

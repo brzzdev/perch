@@ -209,7 +209,7 @@ If the worktree directory name collides with `list`, `ls`, `new`, `prune`, `remo
 
 Run `perch wt prune --dry-run` to see which worktrees would go and which need a decision. The preview fetches into a temporary repository, leaving your refs alone.
 
-`perch wt prune` fetches and applies the [stale branch rules](#cleaning-up-stale-branches) to linked worktrees. It also clears missing registrations and removes detached worktrees whose commits the default branch already reaches. A detached worktree with commits outside that history is listed with `↑` and stays. The main checkout, the shell's worktree, the worktree selected by `-C`, and branches in `perch.keep` always stay.
+`perch wt prune` fetches and applies the [stale branch rules](#cleaning-up-stale-branches) to linked worktrees. It also clears missing registrations unless the branch is protected or still published, and removes detached worktrees whose commits the default branch already reaches. A detached worktree with commits outside that history is listed with `↑` and stays. The main checkout, the shell's worktree, the worktree selected by `-C`, and branches in `perch.keep` always stay.
 
 Safe worktrees go with their branches automatically. Tick any risky rows you also want removed. Outside a terminal, Perch lists those rows with their markers and leaves them alone. `--force` includes them without asking. Pruning never switches directories.
 

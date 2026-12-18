@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -235,27 +235,24 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
     };
     report_fetch_failure(&fetch);
     let worktrees = git::worktree_list()?;
-    let sweep = git::sweep(dir, &remote)?;
+    let sweep = git::sweep(dir, &remote, None)?;
     let common = git::common_dir()?.canonicalize()?;
-    let mut missing_modules = HashSet::new();
+    let mut missing = HashMap::new();
     let mut candidates = Vec::new();
     for wt in &worktrees {
         if wt.is_main {
             candidates.push(wt.clone());
             continue;
         }
-        let registration = wt.registration(&common);
-        let protected = wt.locked
-            || registration.is_none()
-            || removal::contains_worktree(&worktrees, &wt.path)
+        let registration = wt.prune_registration(&common, &worktrees);
+        let protected = registration.is_none()
             || removal::contains_dir(wt, Some(&shell))
             || removal::contains_dir(wt, Some(&cwd));
         if !protected && sweep.qualifies(dir, wt) {
             if wt.prunable
-                && registration
-                    .is_some_and(|admin| admin.join("modules").try_exists().unwrap_or(true))
+                && let Some(admin) = registration
             {
-                missing_modules.insert(wt.path.clone());
+                missing.insert(wt.path.clone(), admin);
             }
             candidates.push(wt.clone());
         } else if !protected && wt.branch.is_none() {
@@ -275,7 +272,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
     }
     let assessment = removal::assess(removal::Request::Worktrees(
         removal::WorktreeRequest::new(candidates, None, None, git::Forcing::Unforced)
-            .for_prune(dir, missing_modules),
+            .for_prune(dir, missing),
     ))?;
     let choice = prune_choice(&assessment, options)?;
     if let Some(choice) = choice {

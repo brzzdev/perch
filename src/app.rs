@@ -6,7 +6,7 @@ use std::time::Duration;
 use console::{Key, StyledObject, Term, style};
 use indicatif::ProgressBar;
 
-use crate::grammar::{Invocation, Navigation, Verb, WorktreeDirectoryName};
+use crate::grammar::{Invocation, Navigation, PruneOptions, Verb, WorktreeDirectoryName};
 use crate::{AppResult, Error, forge, git};
 
 pub mod br;
@@ -84,6 +84,7 @@ pub(crate) fn run_invocation(
         &invocation,
         Invocation::Navigate(Navigation::Worktree { .. })
             | Invocation::ListWorktrees
+            | Invocation::PruneWorktrees(PruneOptions { dry_run: false, .. })
             | Invocation::RemoveWorktrees(_)
     ) {
         reclamation::retry();

@@ -885,27 +885,33 @@ pub(crate) fn multi_select(
             render_line(legend);
         }
 
-        // Scroll a window of items around the cursor and reserve a trailing line
-        // of headroom, so a long list never overflows the screen and scrolls the
-        // prompt out of `clear_last_lines`' reach (see `render`).
-        let viewport = height.saturating_sub(rows + 1).max(1);
-        let total = items.len();
-        let scroll = if total <= viewport || cursor + 1 < viewport {
-            0
-        } else {
-            (cursor + 1 - viewport).min(total - viewport)
-        };
-        let end = (scroll + viewport).min(total);
-        for i in scroll..end {
+        let line_at = |i: usize| {
             let arrow = if i == cursor { ">" } else { " " };
             let check = if selected[i] { "[x]" } else { "[ ]" };
             let line = format!("  {arrow} {check} {}", items[i].label);
-            let line = if items[i].disabled {
+            if items[i].disabled {
                 style(line).dim().to_string()
             } else {
                 line
+            }
+        };
+        // Fit whole paths around the cursor, including wrapped lines.
+        let mut space = height.saturating_sub(rows + 1);
+        let mut start = cursor;
+        for i in (0..items.len().min(cursor + 1)).rev() {
+            let Some(left) = space.checked_sub(visual_rows(&line_at(i), width)) else {
+                break;
             };
-            rows += visual_rows(&line, width);
+            space = left;
+            start = i;
+        }
+        for i in start..items.len() {
+            let line = line_at(i);
+            let used = visual_rows(&line, width);
+            if i > cursor && rows + used >= height {
+                break;
+            }
+            rows += used;
             render_line(&line);
         }
         rows

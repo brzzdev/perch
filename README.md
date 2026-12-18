@@ -207,7 +207,7 @@ If the worktree directory name collides with `list`, `ls`, `new`, `prune`, `remo
 
 `--no-switch` suppresses the directory handoff to the shell wrapper. Creation, fetching, hooks, and stale-branch cleanup still run as usual.
 
-Run `perch wt prune --dry-run` to see which worktrees would go and which need a decision. The preview fetches into a temporary repository, leaving your refs alone.
+Run `perch wt prune --dry-run` to see which worktrees would go and which need a decision. The preview fetches into a temporary repository, leaving your refs alone. Both modes skip the fetch with a warning if its refspec could overwrite or delete local branches.
 
 `perch wt prune` fetches and applies the [stale branch rules](#cleaning-up-stale-branches) to linked worktrees. It treats an upstream as gone only after fetching its remote successfully. It clears missing registrations unless the branch is kept or still published. It skips in-progress Git operations and removes detached worktrees whose commits the default branch already reaches. A detached worktree with commits outside that history is listed with `↑` and stays. The main checkout, the shell's worktree, the worktree selected by `-C`, and branches in `perch.keep` always stay.
 
@@ -227,7 +227,7 @@ A named target like `wt rm .` has no row to carry a marker, so the same informat
 
 Nothing at risk means no prompt at all. `--force` (`-f`) skips it. In a pipe or CI run there's no way to show the warning or ask, so a risky removal refuses and exits non-zero unless you pass `--force`.
 
-After a removable worktree passes those guards, Perch moves its directory to a hidden sibling, removes the Git registration, and starts reclaiming the files in the background. The command returns once the original path and registration are gone, so disk space may come back shortly after `wt rm` exits. If background reclamation is interrupted, the next `wt` command retries the exact recorded trash path silently.
+After a removable worktree passes those guards, `wt rm` moves its directory to a hidden sibling, removes the Git registration, and starts reclaiming the files in the background. The command returns once the original path and registration are gone, so disk space may come back shortly after `wt rm` exits. If background reclamation is interrupted, creating, listing, or manually removing a worktree retries the exact recorded trash path silently. `wt prune` waits for Git to remove each checkout and leaves its parent directories alone.
 
 Plain `perch <branch>` also knows about worktrees: if the picked branch is already checked out in another worktree, it hands off to that worktree rather than failing with git's "already checked out" error. `perch br <branch>` is the one that won't, since it promises a checkout here:
 

@@ -801,7 +801,10 @@ impl Pending {
         upstream: UpstreamChoice,
         mut reporter: impl Reporter,
     ) -> Result<Outcome, FinishFailure> {
-        let mut steps = GitSteps::at_main(self.main.as_deref());
+        let mut steps = GitSteps {
+            clean_parents: self.prune.is_none(),
+            main: self.main.clone(),
+        };
         self.finish_with_steps(upstream, &mut steps, &mut reporter)
     }
 
@@ -1719,15 +1722,8 @@ enum FreshWorktree {
 /// is both where the markers were measured from and the one worktree that can
 /// never be the one being removed.
 struct GitSteps {
+    clean_parents: bool,
     main: Option<PathBuf>,
-}
-
-impl GitSteps {
-    fn at_main(main: Option<&Path>) -> Self {
-        Self {
-            main: main.map(Path::to_path_buf),
-        }
-    }
 }
 
 impl Steps for GitSteps {
@@ -1763,7 +1759,9 @@ impl Steps for GitSteps {
         let outcome = git::worktree_remove(path, forcing)?;
         // A staged worktree's trash still fills its parent, so this prunes
         // nothing until the reclamation worker has deleted it.
-        if let (git::WorktreeRemoveOutcome::Removed, Some(main)) = (&outcome, &self.main) {
+        if self.clean_parents
+            && let (git::WorktreeRemoveOutcome::Removed, Some(main)) = (&outcome, &self.main)
+        {
             super::wt::prune_empty_parents(path, main);
         }
         Ok(outcome)

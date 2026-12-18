@@ -458,11 +458,7 @@ fn copy_preview_config(dir: &Path) -> AppResult<()> {
             || key.starts_with("includeif.")
             || matches!(
                 key,
-                "core.bare"
-                    | "core.hookspath"
-                    | "core.repositoryformatversion"
-                    | "core.worktree"
-                    | "extensions.refstorage"
+                "core.bare" | "core.hookspath" | "core.worktree" | "extensions.refstorage"
             )
         {
             continue;
@@ -483,7 +479,29 @@ fn copy_preview_config(dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
-fn prune_fetch(preview: Option<&Path>, remote: &str, root: &Path) -> FetchOutcome {
+fn prune_fetch(
+    preview: Option<&Path>,
+    remote: &str,
+    root: &Path,
+    config: &[String],
+) -> FetchOutcome {
+    // A pruning fetch can delete local branches before we check perch.keep.
+    let key = format!("remote.{remote}.fetch");
+    for entry in config.iter().filter(|entry| config_key(entry) == key) {
+        let Some((_, dest)) = config_value(entry).and_then(|spec| spec.split_once(':')) else {
+            continue;
+        };
+        if dest.is_empty() || dest.starts_with("tags/") || dest.starts_with("remotes/") {
+            continue;
+        }
+        let prefix = dest.split_once('*').map_or(dest, |(prefix, _)| prefix);
+        if !prefix.starts_with("refs/")
+            || prefix.starts_with("refs/heads/")
+            || "refs/heads/".starts_with(prefix)
+        {
+            return FetchOutcome::Failed(format!("{key} could update local branches"));
+        }
+    }
     let mut command = git_cmd(preview);
     // Automatic maintenance can prune missing registrations before we inspect their indexes.
     command.args([
@@ -1242,7 +1260,7 @@ impl Prune {
         let root = Path::new(root.trim_end_matches('\n'));
         let config = config_entries(None);
         let url = fetch_url(None, root, &remote);
-        let fetch = prune_fetch(preview, &remote, root);
+        let fetch = prune_fetch(preview, &remote, root, &config);
         let worktrees = worktree_list()?;
         let main = worktrees
             .first()

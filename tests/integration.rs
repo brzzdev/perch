@@ -2866,6 +2866,7 @@ fn wt_prune_respects_the_main_checkouts_merge_attributes_in_a_preview() {
 #[test]
 fn wt_prune_keeps_detached_work_outside_the_anchor_and_protects_the_shell() {
     let (_bare, parent, work) = setup_with_parent();
+    git(&work, &["config", "worktree.useRelativePaths", "true"]);
     let clean = add_worktree_detached(&work, parent.path(), "clean");
     let shell = add_worktree_detached(&work, parent.path(), "shell");
     let unique = add_worktree_detached(&work, parent.path(), "unique");
@@ -2906,6 +2907,15 @@ fn wt_prune_keeps_detached_work_outside_the_anchor_and_protects_the_shell() {
     let list = git(&work, &["worktree", "list", "--porcelain"]);
     assert!(!stdout_str(&list).contains("missing"));
     assert!(stdout_str(&list).contains("orphan"), "{stderr}");
+
+    let nested = add_worktree_detached(&work, parent.path(), "fix/login");
+    let shell = nested.parent().unwrap();
+    let output = perch_args(shell, &["-C", work.to_str().unwrap(), "wt", "prune"]);
+    assert!(
+        output.status.success() && !nested.exists() && shell.is_dir(),
+        "{}",
+        stderr_str(&output)
+    );
 }
 
 #[test]
@@ -3123,6 +3133,37 @@ fn wt_prune_keeps_a_topic_when_origin_is_a_different_server_in_its_worktree() {
         "{}",
         stderr_str(&preview)
     );
+}
+
+#[test]
+fn wt_prune_never_fetches_into_local_branches() {
+    let (bare, parent, work) = setup_with_parent();
+    let topic = add_worktree(&work, &parent, "topic");
+    git(&topic, &["push", "-u", "origin", "topic"]);
+    git(bare.path(), &["branch", "-D", "topic"]);
+    git(&work, &["branch", "release/kept"]);
+    git(&work, &["config", "perch.keep", "release/kept"]);
+    git(
+        &work,
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/heads/release/*:refs/heads/release/*",
+        ],
+    );
+    for args in [&["wt", "prune"][..], &["wt", "prune", "--dry-run"]] {
+        let output = perch_args(&work, args);
+        let text = stderr_str(&output);
+        assert!(
+            output.status.success() && local_branch_exists(&work, "release/kept"),
+            "{text}"
+        );
+        assert!(
+            topic.exists() && text.contains("fetch failed") && !text.contains("Would remove"),
+            "{text}"
+        );
+    }
 }
 
 #[test]

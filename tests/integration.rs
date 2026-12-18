@@ -3184,7 +3184,7 @@ fn wt_prune_never_fetches_into_local_branches() {
             "config",
             "--add",
             "remote.origin.fetch",
-            "+refs/heads/release/*:refs/heads/release/*",
+            "+refs/heads/release/*:refs/Heads/release/*",
         ],
     );
     for args in [&["wt", "prune"][..], &["wt", "prune", "--dry-run"]] {
@@ -3298,7 +3298,9 @@ fn wt_prune_keeps_missing_worktrees_with_staged_files_or_submodule_repositories(
     let staged = add_worktree(&work, &parent, "staged");
     fs::write(staged.join("only"), "staged data").unwrap();
     git(&staged, &["add", "only"]);
-    fs::remove_dir_all(staged).unwrap();
+    let offline = parent.path().join("offline");
+    fs::rename(&staged, &offline).unwrap();
+    commit_in(&work, "advance", "advance the anchor");
     let output = perch_args(&work, &["wt", "prune"]);
     let text = stderr_str(&output);
     assert!(
@@ -3315,6 +3317,19 @@ fn wt_prune_keeps_missing_worktrees_with_staged_files_or_submodule_repositories(
     assert!(
         list.contains("feature") && list.contains("staged"),
         "{list}"
+    );
+    let mut session = PtySession::spawn(perch_pty_command(&work, &["wt", "prune"]));
+    session.wait_for("[ ] staged (missing)");
+    session.send(b"\x1b[B ");
+    session.wait_for("[x] staged (missing)");
+    fs::rename(offline, &staged).unwrap();
+    fs::write(staged.join("unsaved"), "mine").unwrap();
+    session.send(b"\r");
+    let output = session.finish();
+    assert!(
+        staged.join("unsaved").exists(),
+        "{}",
+        String::from_utf8_lossy(&output)
     );
 }
 

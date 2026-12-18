@@ -516,10 +516,13 @@ fn prune_fetch(
         if dest.is_empty() || dest.starts_with("tags/") || dest.starts_with("remotes/") {
             continue;
         }
-        let prefix = dest.split_once('*').map_or(dest, |(prefix, _)| prefix);
-        if !prefix.starts_with("refs/")
+        let prefix = dest
+            .split_once('*')
+            .map_or(dest, |(prefix, _)| prefix)
+            .to_ascii_lowercase();
+        if !dest.starts_with("refs/")
             || prefix.starts_with("refs/heads/")
-            || "refs/heads/".starts_with(prefix)
+            || "refs/heads/".starts_with(&prefix)
         {
             return FetchOutcome::Failed(format!("{key} could update local branches"));
         }
@@ -1508,7 +1511,7 @@ fn kept_branches(dir: Option<&Path>, remote: &str) -> HashSet<String> {
 }
 
 /// Detached worktrees have `branch: None`.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Worktree {
     pub path: PathBuf,
     pub branch: Option<String>,
@@ -1522,10 +1525,6 @@ pub struct Worktree {
 }
 
 impl Worktree {
-    pub(crate) fn same_checkout(&self, other: &Self) -> bool {
-        self.path == other.path && self.branch == other.branch && self.head == other.head
-    }
-
     fn reached_by(&self, dir: Option<&Path>, anchor: &str) -> bool {
         self.head
             .as_ref()

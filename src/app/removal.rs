@@ -590,10 +590,7 @@ impl PlannedLocal {
         else {
             return Ok(None);
         };
-        if !prune
-            .worktrees
-            .iter()
-            .any(|original| original.same_checkout(wt))
+        if !prune.worktrees.contains(wt)
             || prune.registrations.get(path) != Some(&admin)
             || !prune.covers(wt, &admin)
             || !wt.still_qualifies(&prune.remote, &prune.fetch)?
@@ -1830,11 +1827,8 @@ fn remove<'a>(
             Reclamation::Synchronous | Reclamation::Prune(..) => {
                 let state = steps.worktree_state(path);
                 if let Reclamation::Prune(expected, admin) = reclamation
-                    && (!git::worktree_list()?.iter().any(|wt| {
-                        wt.same_checkout(&expected)
-                            && !wt.locked
-                            && wt.prunable == expected.prunable
-                    }) || git::registered_path(&admin) != Some(path.join(".git")))
+                    && (!git::worktree_list()?.contains(&expected)
+                        || git::registered_path(&admin) != Some(path.join(".git")))
                 {
                     git::WorktreeRemoveOutcome::Failed("worktree changed".into())
                 } else {

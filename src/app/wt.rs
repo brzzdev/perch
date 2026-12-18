@@ -228,14 +228,14 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         .dry_run
         .then(|| git::preview_repository(&main.path))
         .transpose()?;
-    let dir = preview.as_ref().map(tempfile::TempDir::path);
+    let dir = preview.as_ref().map(git::Preview::path);
     let fetch = match dir {
         Some(dir) => git::preview_fetch(dir, &remote),
         None => git::fetch(None, &remote),
     };
     report_fetch_failure(&fetch);
     let worktrees = git::worktree_list()?;
-    let sweep = git::sweep(dir, &remote, None)?;
+    let sweep = git::sweep(dir, &remote, None, Some(&fetch))?;
     let common = git::common_dir()?.canonicalize()?;
     let mut missing = HashMap::new();
     let mut candidates = Vec::new();
@@ -276,7 +276,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
     ))?;
     let choice = prune_choice(&assessment, options)?;
     if let Some(choice) = choice {
-        assessment.choose(choice)?.finish_prune(remote)?;
+        assessment.choose(choice)?.finish_prune(remote, fetch)?;
     }
     Ok(())
 }
@@ -598,7 +598,7 @@ fn fetch_start(
 
 /// The default branch on `remote`, which a new branch is cut from.
 fn new_branch_base(remote: &str) -> AppResult<String> {
-    let default = git::default_branch(remote).ok_or_else(|| Error::Git {
+    let default = git::default_branch(None, remote).ok_or_else(|| Error::Git {
         command: "worktree add".into(),
         message: format!("no default branch on {remote}; cannot pick a base"),
     })?;

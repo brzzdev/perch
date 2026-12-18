@@ -248,7 +248,7 @@ enum RequestKind {
 
 enum Reclamation {
     Background,
-    PruneDetached(String),
+    Prune(git::Worktree),
     Synchronous,
 }
 
@@ -568,7 +568,12 @@ struct PlannedLocal {
 }
 
 impl PlannedLocal {
-    fn prune_reclamation(&self, remote: &str, path: &Path) -> AppResult<Option<Reclamation>> {
+    fn prune_reclamation(
+        &self,
+        remote: &str,
+        fetch: &git::FetchOutcome,
+        path: &Path,
+    ) -> AppResult<Option<Reclamation>> {
         let worktrees = git::worktree_list()?;
         let Some(wt) = worktrees.iter().find(|wt| wt.path == path) else {
             return Ok(None);
@@ -577,7 +582,7 @@ impl PlannedLocal {
         else {
             return Ok(None);
         };
-        if wt.branch.as_deref() != self.target.name() || !wt.still_qualifies(remote)? {
+        if wt.branch.as_deref() != self.target.name() || !wt.still_qualifies(remote, fetch)? {
             return Ok(None);
         }
         if wt.prunable
@@ -588,10 +593,7 @@ impl PlannedLocal {
                 return Ok(None);
             }
         }
-        if wt.branch.is_none() {
-            return Ok(wt.head.clone().map(Reclamation::PruneDetached));
-        }
-        Ok(Some(Reclamation::Background))
+        Ok(Some(Reclamation::Prune(wt.clone())))
     }
 }
 
@@ -635,7 +637,7 @@ impl Reporter for StderrReporter {
 /// A fully chosen Removal. Dropping it is cancellation; only [`Self::finish`]
 /// can cross the mutation point.
 pub(crate) struct Pending {
-    prune_remote: Option<String>,
+    prune_remote: Option<(String, git::FetchOutcome)>,
     kind: RequestKind,
     locals: Vec<PlannedLocal>,
     main: Option<PathBuf>,
@@ -773,8 +775,12 @@ impl Pending {
         Ok(())
     }
 
-    pub(crate) fn finish_prune(mut self, remote: String) -> AppResult<()> {
-        self.prune_remote = Some(remote);
+    pub(crate) fn finish_prune(
+        mut self,
+        remote: String,
+        fetch: git::FetchOutcome,
+    ) -> AppResult<()> {
+        self.prune_remote = Some((remote, fetch));
         self.finish(UpstreamChoice::keep(), StderrReporter)
             .map_err(FinishFailure::into_error)?;
         Ok(())
@@ -818,11 +824,11 @@ impl Pending {
             handoff,
         };
         for local in self.locals {
-            let reclamation = if let Some(remote) = &self.prune_remote
+            let reclamation = if let Some((remote, fetch)) = &self.prune_remote
                 && let Some(path) = local.target.path()
             {
                 let Some(reclamation) = local
-                    .prune_reclamation(remote, path)
+                    .prune_reclamation(remote, fetch, path)
                     .map_err(|e| FinishFailure::new(e, None))?
                 else {
                     reporter.emit(format!("Kept {} (worktree changed)", display_path(path)));
@@ -1786,8 +1792,8 @@ fn remove<'a>(
                 steps.remove_worktree(path, worktree_forcing(state, license.worktree))?
             }
             Reclamation::Background => remove_worktree_in_background(path, license, None, steps)?,
-            Reclamation::PruneDetached(head) => {
-                remove_worktree_in_background(path, license, Some(&head), steps)?
+            Reclamation::Prune(expected) => {
+                remove_worktree_in_background(path, license, Some(&expected), steps)?
             }
         };
         report.worktree = Some(worktree);
@@ -1853,7 +1859,7 @@ fn worktree_forcing(state: FreshWorktree, license: WorktreeLicense) -> Forcing {
 fn remove_worktree_in_background(
     path: &Path,
     license: &License,
-    detached_head: Option<&str>,
+    expected: Option<&git::Worktree>,
     steps: &mut impl Steps,
 ) -> AppResult<git::WorktreeRemoveOutcome> {
     let state = steps.worktree_state(path);
@@ -1868,13 +1874,16 @@ fn remove_worktree_in_background(
         | FreshWorktree::SubmodulesUnreadable => false,
     };
     let deregister = |steps: &mut dyn Steps, forcing| {
-        if let Some(head) = detached_head
+        if let Some(expected) = expected
             && !git::worktree_list()?.iter().any(|wt| {
-                wt.path == path && wt.branch.is_none() && wt.head.as_deref() == Some(head)
+                wt.path == path
+                    && wt.branch == expected.branch
+                    && wt.head == expected.head
+                    && !wt.locked
             })
         {
             return Ok(git::WorktreeRemoveOutcome::Failed(
-                "detached HEAD changed".into(),
+                "worktree changed".into(),
             ));
         }
         steps.remove_worktree(path, forcing)

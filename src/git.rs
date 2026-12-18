@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 #[cfg(unix)]
 use crate::session;
@@ -348,13 +348,43 @@ fn ref_present(refname: &str) -> AppResult<bool> {
     }
 }
 
+// SIGINT exits without unwinding, so the handler must also discard the private config.
+static PREVIEW_CONFIG: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub(crate) fn discard_preview_config() {
+    if let Some(path) = PREVIEW_CONFIG
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+pub(crate) struct Preview(tempfile::TempDir);
+
+impl Preview {
+    pub(crate) fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        discard_preview_config();
+    }
+}
+
 /// A dry run needs the fetched refs and equivalence probes without writing either to the repository.
-pub(crate) fn preview_repository(main: &Path) -> AppResult<tempfile::TempDir> {
+pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
+    use std::fmt::Write;
     use std::os::unix::fs::PermissionsExt;
 
-    let preview = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()?;
+    let preview = Preview(
+        tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir()?,
+    );
     let dir = Some(preview.path());
     let format = run(&["rev-parse", "--show-object-format"])?;
     run_in(
@@ -374,12 +404,26 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<tempfile::TempDir> {
     )?;
     let refs = run(&[
         "for-each-ref",
-        "--format=update %(refname) %(objectname)",
+        "--format=%(refname) %(objectname) %(symref)",
         "refs/heads",
         "refs/remotes",
     ])?;
     run_in(dir, &["config", "core.hooksPath", "/dev/null"])?;
-    run_with_stdin(dir, &["update-ref", "--stdin"], refs.as_bytes())?;
+    let mut updates = String::new();
+    for line in refs.lines() {
+        let Some((name, rest)) = line.split_once(' ') else {
+            continue;
+        };
+        let Some((oid, target)) = rest.split_once(' ') else {
+            continue;
+        };
+        if target.is_empty() {
+            let _ = writeln!(updates, "update {name} {oid}");
+        } else {
+            run_in(dir, &["symbolic-ref", name, target])?;
+        }
+    }
+    run_with_stdin(dir, &["update-ref", "--stdin"], updates.as_bytes())?;
     if let Some(head) = resolve(Some(main), "HEAD") {
         run_in(dir, &["update-ref", "--no-deref", "HEAD", &head])?;
     }
@@ -399,9 +443,11 @@ fn copy_preview_config(git_dir: &Path) -> AppResult<()> {
     }
 
     let config = run(&["config", "--null", "--list", "--show-scope"])?;
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(git_dir.join("config"))?;
+    let path = git_dir.join("config");
+    *PREVIEW_CONFIG
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(path.clone());
+    let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
     let mut fields = config.split_terminator('\0');
     while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
         let key = config_key(entry);
@@ -990,6 +1036,7 @@ struct BranchRef<'a> {
     /// (`refs/heads/main`), empty when untracked. Git resolves this itself, so
     /// it holds for remote names that contain a `/`.
     upstream_branch: &'a str,
+    upstream_remote: &'a str,
     /// Git's `upstream:track` summary: `ahead 2, behind 1`, `gone`, or empty.
     track: &'a str,
 }
@@ -1034,7 +1081,7 @@ fn read_branch_refs(dir: Option<&Path>, pattern: &str) -> AppResult<String> {
         &[
             "for-each-ref",
             "--format=%(refname:strip=2)%09%(objectname)%09%(upstream:remoteref)%09\
-         %(upstream:track,nobracket)",
+         %(upstream:track,nobracket)%09%(upstream:remotename)",
             pattern,
         ],
     )
@@ -1054,6 +1101,7 @@ fn branch_refs(refs_output: &str) -> HashMap<&str, BranchRef<'_>> {
                 BranchRef {
                     tip,
                     upstream_branch,
+                    upstream_remote: parts.next().unwrap_or(""),
                     track,
                 },
             ))
@@ -1070,15 +1118,15 @@ fn branch_refs(refs_output: &str) -> HashMap<&str, BranchRef<'_>> {
 /// judge "merged" against, and callers stand the merged rule down rather than
 /// falling back to `HEAD`.
 fn merged_anchor(dir: Option<&Path>, remote: &str) -> Option<(String, String)> {
-    let (default, refs) = anchor_refs(remote)?;
+    let (default, refs) = anchor_refs(dir, remote)?;
     refs.into_iter()
         .find(|anchor_ref| rev_parse(dir, anchor_ref).is_ok())
         .map(|anchor_ref| (anchor_ref, default))
 }
 
 /// The default branch, with its local ref and then its remote counterpart.
-fn anchor_refs(remote: &str) -> Option<(String, [String; 2])> {
-    let default = default_branch(remote)?;
+fn anchor_refs(dir: Option<&Path>, remote: &str) -> Option<(String, [String; 2])> {
+    let default = default_branch(dir, remote)?;
     let refs = [
         format!("refs/heads/{default}"),
         format!("refs/remotes/{remote}/{default}"),
@@ -1184,7 +1232,7 @@ fn stale_from(
 /// [ADR 0002](../docs/adr/0002-staleness-is-anchored-to-the-default-branch.md)
 /// records why that is accepted rather than guessed at.
 pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
-    Ok(sweep(None, remote, None)?.stale)
+    Ok(sweep(None, remote, None, None)?.stale)
 }
 
 pub(crate) struct Sweep {
@@ -1196,20 +1244,25 @@ pub(crate) struct Sweep {
 impl Sweep {
     pub(crate) fn qualifies(&self, dir: Option<&Path>, wt: &Worktree) -> bool {
         match &wt.branch {
-            Some(name) if wt.prunable => !self.protected.contains(name),
-            Some(name) => self.stale.iter().any(|branch| branch.name == *name),
-            None => match (&wt.head, &self.anchor) {
-                (Some(head), Some(tip)) => {
-                    run_in(dir, &["merge-base", "--is-ancestor", head, tip]).is_ok()
-                }
-                _ => false,
-            },
+            Some(name) => {
+                !self.protected.contains(name)
+                    && (wt.prunable || self.stale.iter().any(|branch| branch.name == *name))
+            }
+            None => self
+                .anchor
+                .as_deref()
+                .is_some_and(|anchor| wt.reached_by(dir, anchor)),
         }
     }
 }
 
-pub(crate) fn sweep(dir: Option<&Path>, remote: &str, only: Option<&str>) -> AppResult<Sweep> {
-    let mut protected = kept_branches(remote);
+pub(crate) fn sweep(
+    dir: Option<&Path>,
+    remote: &str,
+    only: Option<&str>,
+    fetch: Option<&FetchOutcome>,
+) -> AppResult<Sweep> {
+    let mut protected = kept_branches(dir, remote);
     protected.extend(current_branch(None)?);
 
     let pattern = format!("refs/heads/{}", only.unwrap_or_default());
@@ -1247,10 +1300,13 @@ pub(crate) fn sweep(dir: Option<&Path>, remote: &str, only: Option<&str>) -> App
     branches.retain(|b| !protected.contains(&b.name));
     protected.extend(unfetched.into_iter().map(str::to_owned));
     for (name, branch) in refs {
-        if !branch.gone()
-            && !branch.upstream_branch.is_empty()
-            && !anchor.as_ref().is_some_and(|a| branch.tracks(a.branch))
-        {
+        let published = if branch.gone() {
+            branch.upstream_remote != remote || !matches!(fetch, Some(FetchOutcome::Ok))
+        } else {
+            !branch.upstream_branch.is_empty()
+                && !anchor.as_ref().is_some_and(|a| branch.tracks(a.branch))
+        };
+        if published {
             protected.insert(name.to_owned());
         }
     }
@@ -1287,16 +1343,16 @@ pub(crate) fn config_values(key: &str) -> Vec<String> {
 }
 
 #[must_use]
-pub(crate) fn default_branch(remote: &str) -> Option<String> {
+pub(crate) fn default_branch(dir: Option<&Path>, remote: &str) -> Option<String> {
     let head_ref = format!("refs/remotes/{remote}/HEAD");
     let prefix = format!("refs/remotes/{remote}/");
-    let output = run(&["symbolic-ref", &head_ref]).ok()?;
+    let output = run_in(dir, &["symbolic-ref", &head_ref]).ok()?;
     output.trim().strip_prefix(&prefix).map(str::to_string)
 }
 
-fn kept_branches(remote: &str) -> HashSet<String> {
+fn kept_branches(dir: Option<&Path>, remote: &str) -> HashSet<String> {
     let mut kept: HashSet<String> = config_values("perch.keep").into_iter().collect();
-    if let Some(default) = default_branch(remote) {
+    if let Some(default) = default_branch(dir, remote) {
         kept.insert(default);
     }
     kept
@@ -1317,17 +1373,20 @@ pub struct Worktree {
 }
 
 impl Worktree {
-    pub(crate) fn still_qualifies(&self, remote: &str) -> AppResult<bool> {
+    fn reached_by(&self, dir: Option<&Path>, anchor: &str) -> bool {
+        self.head
+            .as_ref()
+            .is_some_and(|head| run_in(dir, &["merge-base", "--is-ancestor", head, anchor]).is_ok())
+    }
+
+    pub(crate) fn still_qualifies(&self, remote: &str, fetch: &FetchOutcome) -> AppResult<bool> {
         if let Some(branch) = &self.branch {
-            return Ok(sweep(None, remote, Some(branch))?.qualifies(None, self));
+            return Ok(sweep(None, remote, Some(branch), Some(fetch))?.qualifies(None, self));
         }
         let Some((anchor, _)) = merged_anchor(None, remote) else {
             return Ok(false);
         };
-        Ok(self
-            .head
-            .as_ref()
-            .is_some_and(|head| run(&["merge-base", "--is-ancestor", head, &anchor]).is_ok()))
+        Ok(self.reached_by(None, &anchor))
     }
 
     // A registration can outlive its checkout and the path can become a different repository.
@@ -1340,6 +1399,22 @@ impl Worktree {
         {
             return None;
         }
+        let admin = self.registration(common)?;
+        let in_progress = [
+            "BISECT_START",
+            "CHERRY_PICK_HEAD",
+            "MERGE_HEAD",
+            "REVERT_HEAD",
+            "rebase-apply",
+            "rebase-merge",
+            "sequencer",
+        ]
+        .iter()
+        .any(|name| admin.join(name).try_exists().unwrap_or(true));
+        (!in_progress).then_some(admin)
+    }
+
+    fn registration(&self, common: &Path) -> Option<PathBuf> {
         let registrations = common.join("worktrees");
         let gitfile = self.path.join(".git");
         if self.prunable {
@@ -1769,7 +1844,7 @@ pub fn equivalent_branches(
     if candidates.is_empty() {
         return HashMap::new();
     }
-    let Some((_, refs)) = anchor_refs(remote) else {
+    let Some((_, refs)) = anchor_refs(dir, remote) else {
         return HashMap::new();
     };
     let anchors: Vec<(String, String)> = refs

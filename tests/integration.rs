@@ -2910,6 +2910,7 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
     let branches = branch_listing(&work);
     assert!(branches.contains("kept") && !branches.contains("dirty"));
     assert!(local_branch_exists(&work, "published"));
+    assert!(String::from_utf8_lossy(&list()).contains("branch refs/heads/published"));
 }
 
 #[test]
@@ -2943,6 +2944,60 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     assert!(moved.join("outside").exists(), "{text}");
     assert!(published.exists() && !ticked.exists(), "{text}");
     assert!(unticked.join("mine").exists(), "{text}");
+}
+
+#[test]
+fn wt_prune_preserves_a_paused_rebases_autostash() {
+    let (_bare, parent, work) = setup_with_parent();
+    let path = add_worktree(&work, &parent, "topic");
+    commit_in(&path, "topic", "topic");
+    fs::write(path.join("file.txt"), "unsaved").unwrap();
+    commit_in(&work, "main", "advance");
+    git(
+        &path,
+        &[
+            "-c",
+            r#"sequence.editor=sh -c 'echo break > "$1"' -"#,
+            "rebase",
+            "-i",
+            "--autostash",
+            "main",
+        ],
+    );
+    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        output.status.success() && path.exists(),
+        "{}",
+        stderr_str(&output)
+    );
+    git(&path, &["rebase", "--abort"]);
+    assert_eq!(
+        fs::read_to_string(path.join("file.txt")).unwrap(),
+        "unsaved"
+    );
+}
+
+#[test]
+fn wt_prune_keeps_a_published_topic_when_its_remote_was_not_refreshed() {
+    let (_bare, parent, work) = setup_with_parent();
+    add_bare_remote(parent.path(), &work, "fork");
+    let path = add_worktree(&work, &parent, "topic");
+    git(&path, &["push", "-u", "fork", "topic"]);
+    git(&work, &["branch", "-dr", "fork/topic"]);
+    let output = perch_args(&work, &["wt", "prune"]);
+    assert!(
+        output.status.success() && path.exists(),
+        "{}",
+        stderr_str(&output)
+    );
+    git(&work, &["config", "branch.main.remote", "fork"]);
+    git(&work, &["remote", "set-url", "fork", "./unreachable"]);
+    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        output.status.success() && path.exists(),
+        "{}",
+        stderr_str(&output)
+    );
 }
 
 #[test]

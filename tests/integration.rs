@@ -2786,8 +2786,18 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
     git(&work, &["config", "perch.hook.removed", &script]);
     let resolved = path.canonicalize().unwrap();
 
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
+    git(&work, &["config", "--unset", "remote.origin.url"]);
+    let remote = work.join("remote");
+    std::os::unix::fs::symlink(bare.path(), &remote).unwrap();
+    git(
+        &work,
+        &["config", "--worktree", "remote.origin.url", "./remote"],
+    );
+    let subdir = work.join("subdir");
+    fs::create_dir(&subdir).unwrap();
     let refs = git(&work, &["show-ref"]).stdout;
-    let preview = perch_hooked(&work, &["wt", "prune", "--dry-run"]);
+    let preview = perch_hooked(&subdir, &["wt", "prune", "--dry-run"]);
     let text = stderr_str(&preview);
     assert!(
         text.lines()
@@ -2797,7 +2807,7 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
     assert_eq!(refs, git(&work, &["show-ref"]).stdout);
     assert!(path.exists() && !log.exists());
 
-    let output = perch_hooked(&work, &["wt", "prune"]);
+    let output = perch_hooked(&subdir, &["wt", "prune"]);
     let stderr = stderr_str(&output);
     assert!(
         output.status.success() && output.stdout.is_empty(),
@@ -2823,6 +2833,9 @@ fn wt_prune_keeps_detached_work_outside_the_anchor_and_protects_the_shell() {
     commit_in(&unique, "new", "only here");
     let missing = add_worktree_detached(&work, parent.path(), "missing");
     fs::remove_dir_all(missing).unwrap();
+    let orphan = add_worktree_detached(&work, parent.path(), "orphan");
+    commit_in(&orphan, "only", "no other ref");
+    fs::remove_dir_all(orphan).unwrap();
 
     let output = perch_args(&shell, &["-C", work.to_str().unwrap(), "wt", "prune"]);
     let stderr = stderr_str(&output);
@@ -2842,6 +2855,7 @@ fn wt_prune_keeps_detached_work_outside_the_anchor_and_protects_the_shell() {
     );
     let list = git(&work, &["worktree", "list", "--porcelain"]);
     assert!(!stdout_str(&list).contains("missing"));
+    assert!(stdout_str(&list).contains("orphan"), "{stderr}");
 }
 
 #[test]
@@ -2852,6 +2866,7 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
     let kept = add_worktree(&work, &parent, "kept");
     commit_in(&work, "advance", "advance the anchor");
     git(&work, &["config", "perch.keep", "kept"]);
+    git(&work, &["config", "status.showUntrackedFiles", "no"]);
     fs::write(dirty.join("unsaved"), "mine").unwrap();
 
     let list = || git(&work, &["worktree", "list", "--porcelain"]).stdout;
@@ -2898,9 +2913,13 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     let (_submodule, feature) = add_worktree_with_initialized_submodule(&work, &parent);
     let safe = add_worktree(&work, &parent, "safe");
     let moved = add_worktree_detached(&work, parent.path(), "moved");
+    let ticked = add_worktree(&work, &parent, "ticked");
+    fs::write(ticked.join("discard"), "selected").unwrap();
+    let published = add_worktree(&work, &parent, "published");
     commit_in(&work, "advance", "advance the anchor");
 
     let raw = drive_multi_select_prompt(&work, &["wt", "prune"], "feature", false, || {
+        git(&published, &["push", "-u", "origin", "published"]);
         commit_in(&moved, "outside", "detached work since the prompt");
         fs::write(feature.join("new"), "after the prompt").unwrap();
     });
@@ -2908,6 +2927,40 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     assert!(text.contains('◆') && !text.contains("[ ] safe"), "{text}");
     assert!(!safe.exists() && feature.join("new").exists(), "{text}");
     assert!(moved.join("outside").exists(), "{text}");
+    assert!(published.exists() && !ticked.exists(), "{text}");
+}
+
+#[test]
+fn wt_prune_spares_a_replacement_repository_even_when_forced() {
+    let (_bare, parent, work) = setup_with_parent();
+    let replaced = add_worktree(&work, &parent, "replaced");
+    commit_in(&work, "advance", "advance the anchor");
+    fs::remove_dir_all(&replaced).unwrap();
+    git(&work, &["init", "-b", "main", replaced.to_str().unwrap()]);
+    commit_in(&replaced, "only", "unrelated work");
+
+    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        output.status.success() && replaced.join("only").exists(),
+        "{}",
+        stderr_str(&output)
+    );
+}
+
+#[test]
+fn wt_prune_warns_before_removing_a_missing_worktrees_submodule_repository() {
+    let (_bare, parent, work) = setup_with_parent();
+    let (_source, path) = add_worktree_with_initialized_submodule(&work, &parent);
+    commit_in(&path.join("module"), "only", "unpublished");
+    fs::remove_dir_all(path).unwrap();
+    let output = perch_args(&work, &["wt", "prune"]);
+    let text = stderr_str(&output);
+    assert!(
+        text.lines()
+            .any(|line| line.contains("feature") && line.contains('◆')),
+        "{text}"
+    );
+    assert!(stdout_str(&git(&work, &["worktree", "list"])).contains("feature"));
 }
 
 #[test]

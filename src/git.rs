@@ -350,7 +350,11 @@ fn ref_present(refname: &str) -> AppResult<bool> {
 
 /// A dry run needs the fetched refs and equivalence probes without writing either to the repository.
 pub(crate) fn preview_repository(main: &Path) -> AppResult<tempfile::TempDir> {
-    let preview = tempfile::tempdir()?;
+    use std::os::unix::fs::PermissionsExt;
+
+    let preview = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
     let dir = Some(preview.path());
     let format = run(&["rev-parse", "--show-object-format"])?;
     run_in(
@@ -376,22 +380,60 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<tempfile::TempDir> {
     ])?;
     run_in(dir, &["config", "core.hooksPath", "/dev/null"])?;
     run_with_stdin(dir, &["update-ref", "--stdin"], refs.as_bytes())?;
-    let head = rev_parse(Some(main), "HEAD")?;
-    run_in(dir, &["update-ref", "--no-deref", "HEAD", &head])?;
-    run_in(
-        dir,
-        &[
-            "config",
-            "include.path",
-            path_to_str(&common.join("config"))?,
-        ],
-    )?;
+    if let Some(head) = resolve(Some(main), "HEAD") {
+        run_in(dir, &["update-ref", "--no-deref", "HEAD", &head])?;
+    }
+    copy_preview_config(&git_dir)?;
     Ok(preview)
 }
 
+// Resolve includes in the original checkout and keep sensitive values off the command line.
+fn copy_preview_config(git_dir: &Path) -> AppResult<()> {
+    use std::io::Write;
+
+    fn quoted(value: &str) -> String {
+        value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+    }
+
+    let config = run(&["config", "--null", "--list", "--show-scope"])?;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(git_dir.join("config"))?;
+    let mut fields = config.split_terminator('\0');
+    while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
+        let key = config_key(entry);
+        if !matches!(scope, "local" | "worktree")
+            || key.starts_with("include.")
+            || key.starts_with("includeif.")
+            || matches!(key, "core.worktree" | "core.hookspath" | "core.bare")
+        {
+            continue;
+        }
+        let Some((section, name)) = key.rsplit_once('.') else {
+            continue;
+        };
+        if let Some((section, subsection)) = section.split_once('.') {
+            writeln!(file, "[{section} \"{}\"]", quoted(subsection))?;
+        } else {
+            writeln!(file, "[{section}]")?;
+        }
+        match config_value(entry) {
+            Some(value) => writeln!(file, "{name} = \"{}\"", quoted(value))?,
+            None => writeln!(file, "{name}")?,
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn preview_fetch(dir: &Path, remote: &str) -> FetchOutcome {
-    // Keep the original working directory for relative remote URLs.
+    let Ok(root) = run(&["rev-parse", "--show-toplevel"]) else {
+        return FetchOutcome::Failed("cannot locate the worktree root".into());
+    };
     let mut command = git_cmd(None);
+    command.current_dir(root.trim_end_matches('\n'));
     for name in REPOSITORY_VARIABLES {
         command.env_remove(name);
     }
@@ -1029,16 +1071,6 @@ fn merged_anchor(dir: Option<&Path>, remote: &str) -> Option<(String, String)> {
         .map(|anchor_ref| (anchor_ref, default))
 }
 
-pub(crate) fn anchor_reaches_head(dir: Option<&Path>, remote: &str, path: &Path) -> bool {
-    let Some((anchor, _)) = merged_anchor(dir, remote) else {
-        return false;
-    };
-    let Some(head) = resolve(Some(path), "HEAD") else {
-        return false;
-    };
-    run_in(dir, &["merge-base", "--is-ancestor", &head, &anchor]).is_ok()
-}
-
 /// The default branch, with its local ref and then its remote counterpart.
 fn anchor_refs(remote: &str) -> Option<(String, [String; 2])> {
     let default = default_branch(remote)?;
@@ -1147,10 +1179,31 @@ fn stale_from(
 /// [ADR 0002](../docs/adr/0002-staleness-is-anchored-to-the-default-branch.md)
 /// records why that is accepted rather than guessed at.
 pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
-    stale_branches_in(None, remote)
+    Ok(sweep(None, remote)?.stale)
 }
 
-pub(crate) fn stale_branches_in(dir: Option<&Path>, remote: &str) -> AppResult<Vec<StaleBranch>> {
+pub(crate) struct Sweep {
+    anchor: Option<String>,
+    kept: HashSet<String>,
+    stale: Vec<StaleBranch>,
+}
+
+impl Sweep {
+    pub(crate) fn qualifies(&self, dir: Option<&Path>, wt: &Worktree) -> bool {
+        match &wt.branch {
+            Some(name) if wt.prunable => !self.kept.contains(name),
+            Some(name) => self.stale.iter().any(|branch| branch.name == *name),
+            None => match (&wt.head, &self.anchor) {
+                (Some(head), Some(tip)) => {
+                    run_in(dir, &["merge-base", "--is-ancestor", head, tip]).is_ok()
+                }
+                _ => false,
+            },
+        }
+    }
+}
+
+pub(crate) fn sweep(dir: Option<&Path>, remote: &str) -> AppResult<Sweep> {
     let current = current_branch(None)?;
     let keep = kept_branches(remote);
 
@@ -1187,7 +1240,11 @@ pub(crate) fn stale_branches_in(dir: Option<&Path>, remote: &str) -> AppResult<V
     branches.retain(|b| current.as_deref() != Some(&b.name) && !keep.contains(&b.name));
     branches.sort_by(|a, b| a.name.cmp(&b.name));
     branches.dedup_by(|a, b| a.name == b.name);
-    Ok(branches)
+    Ok(Sweep {
+        anchor: resolved.map(|_| anchor_tip),
+        kept: keep,
+        stale: branches,
+    })
 }
 
 /// The shell command configured as `perch.hook.<event>`, or `None` when it's
@@ -1221,7 +1278,7 @@ pub(crate) fn default_branch(remote: &str) -> Option<String> {
     output.trim().strip_prefix(&prefix).map(str::to_string)
 }
 
-pub(crate) fn kept_branches(remote: &str) -> HashSet<String> {
+fn kept_branches(remote: &str) -> HashSet<String> {
     let mut kept: HashSet<String> = config_values("perch.keep").into_iter().collect();
     if let Some(default) = default_branch(remote) {
         kept.insert(default);
@@ -1234,12 +1291,58 @@ pub(crate) fn kept_branches(remote: &str) -> HashSet<String> {
 pub struct Worktree {
     pub path: PathBuf,
     pub branch: Option<String>,
+    pub head: Option<String>,
     pub is_main: bool,
     pub locked: bool,
     /// Registered but its directory is gone (`git worktree prune` clears it).
     /// Such an entry still blocks checkout/add of its branch, but cannot be
     /// entered.
     pub prunable: bool,
+}
+
+impl Worktree {
+    // A registration can outlive its checkout and the path can become a different repository.
+    pub(crate) fn registration(&self, common: &Path) -> Option<PathBuf> {
+        let registrations = common.join("worktrees");
+        let gitfile = self.path.join(".git");
+        if self.prunable {
+            if !matches!(self.path.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound) {
+                return None;
+            }
+            return std::fs::read_dir(registrations)
+                .ok()?
+                .flatten()
+                .map(|entry| entry.path())
+                .find(|admin| registered_path(admin).as_ref() == Some(&gitfile));
+        }
+        if !gitfile.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        let resolved = run(&[
+            "rev-parse",
+            "--resolve-git-dir",
+            path_to_str(&gitfile).ok()?,
+        ])
+        .ok()?;
+        let admin = PathBuf::from(resolved.trim_end_matches('\n'))
+            .canonicalize()
+            .ok()?;
+        (admin.parent()? == registrations
+            && registered_path(&admin)?.canonicalize().ok()? == gitfile.canonicalize().ok()?)
+        .then_some(admin)
+    }
+}
+
+fn registered_path(admin: &Path) -> Option<PathBuf> {
+    let gitfile = std::fs::read_to_string(admin.join("gitdir")).ok()?;
+    let path = gitfile.trim_end_matches('\n');
+    let mut base = admin;
+    let mut relative = Path::new(path);
+    while let Ok(rest) = relative.strip_prefix("..") {
+        base = base.parent()?;
+        relative = rest;
+    }
+    Some(base.join(relative))
 }
 
 /// Lists all worktrees for the current repo. Per `git worktree list
@@ -1265,12 +1368,15 @@ pub fn worktree_list_in(dir: Option<&Path>) -> AppResult<Vec<Worktree>> {
             current = Some(Worktree {
                 path: PathBuf::from(p),
                 branch: None,
+                head: None,
                 is_main: worktrees.is_empty(),
                 locked: false,
                 prunable: false,
             });
         } else if let Some(wt) = current.as_mut() {
-            if line == "locked" || line.starts_with("locked ") {
+            if let Some(head) = line.strip_prefix("HEAD ") {
+                wt.head = Some(head.to_string());
+            } else if line == "locked" || line.starts_with("locked ") {
                 wt.locked = true;
             } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
                 wt.branch = Some(b.to_string());
@@ -1297,7 +1403,7 @@ pub fn worktree_dirty(path: &Path) -> bool {
 pub fn worktree_dirtiness(path: &Path) -> Option<bool> {
     git_cmd(Some(path))
         .env("GIT_OPTIONAL_LOCKS", "0")
-        .args(["status", "--porcelain"])
+        .args(["status", "--porcelain", "--untracked-files=normal"])
         .output()
         .ok()
         .filter(|output| output.status.success())

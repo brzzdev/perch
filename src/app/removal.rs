@@ -124,6 +124,7 @@ impl BranchRequest {
 }
 
 pub(crate) struct WorktreeRequest {
+    missing_modules: HashSet<PathBuf>,
     preview: Option<PathBuf>,
     worktrees: Vec<git::Worktree>,
     /// The directory perch runs in, which `.` names.
@@ -144,6 +145,7 @@ impl WorktreeRequest {
     ) -> Self {
         Self {
             worktrees,
+            missing_modules: HashSet::new(),
             preview: None,
             shell_directory: cwd.clone(),
             cwd,
@@ -152,8 +154,9 @@ impl WorktreeRequest {
         }
     }
 
-    pub(crate) fn with_preview(self, dir: Option<&Path>) -> Self {
+    pub(crate) fn for_prune(self, dir: Option<&Path>, missing_modules: HashSet<PathBuf>) -> Self {
         Self {
+            missing_modules,
             preview: dir.map(Path::to_path_buf),
             ..self
         }
@@ -451,6 +454,7 @@ impl Assessment {
             kind: self.kind,
             locals,
             main: self.main,
+            prune_remote: None,
             upstream_offers: Vec::new(),
             notices: Vec::new(),
         };
@@ -555,6 +559,38 @@ struct PlannedLocal {
     upstream: Option<(UpstreamId, git::RemoteBranch)>,
 }
 
+impl PlannedLocal {
+    fn still_eligible(&self, remote: &str, path: &Path) -> AppResult<bool> {
+        let worktrees = git::worktree_list()?;
+        let Some(wt) = worktrees.iter().find(|wt| wt.path == path) else {
+            return Ok(false);
+        };
+        if wt.is_main
+            || wt.locked
+            || wt.branch.as_deref() != self.target.name()
+            || contains_worktree(&worktrees, path)
+        {
+            return Ok(false);
+        }
+        let Some(admin) = wt.registration(&git::common_dir()?.canonicalize()?) else {
+            return Ok(false);
+        };
+        if wt.prunable
+            && matches!(
+                self.license.worktree,
+                WorktreeLicense::Shown {
+                    submodules: false,
+                    ..
+                }
+            )
+            && admin.join("modules").try_exists()?
+        {
+            return Ok(false);
+        }
+        Ok(git::sweep(None, remote)?.qualifies(None, wt))
+    }
+}
+
 pub(crate) trait Reporter {
     fn emit(&mut self, line: String);
 
@@ -595,6 +631,7 @@ impl Reporter for StderrReporter {
 /// A fully chosen Removal. Dropping it is cancellation; only [`Self::finish`]
 /// can cross the mutation point.
 pub(crate) struct Pending {
+    prune_remote: Option<String>,
     kind: RequestKind,
     locals: Vec<PlannedLocal>,
     main: Option<PathBuf>,
@@ -732,37 +769,10 @@ impl Pending {
         Ok(())
     }
 
-    pub(crate) fn finish_prune(self, remote: &str) -> AppResult<()> {
-        for local in self.locals {
-            let Some(path) = local.target.path() else {
-                continue;
-            };
-            let worktrees = git::worktree_list()?;
-            let unchanged = worktrees.iter().any(|wt| {
-                wt.path == path
-                    && !wt.is_main
-                    && !wt.locked
-                    && wt.branch.as_deref() == local.target.name()
-                    && match &wt.branch {
-                        Some(name) => !git::kept_branches(remote).contains(name),
-                        None => wt.prunable || git::anchor_reaches_head(None, remote, path),
-                    }
-            });
-            if !unchanged || contains_worktree(&worktrees, path) {
-                eprintln!("Kept {} (worktree changed)", display_path(path));
-                continue;
-            }
-            let pending = Self {
-                kind: self.kind,
-                locals: vec![local],
-                main: self.main.clone(),
-                upstream_offers: Vec::new(),
-                notices: Vec::new(),
-            };
-            pending
-                .finish(UpstreamChoice::keep(), StderrReporter)
-                .map_err(FinishFailure::into_error)?;
-        }
+    pub(crate) fn finish_prune(mut self, remote: String) -> AppResult<()> {
+        self.prune_remote = Some(remote);
+        self.finish(UpstreamChoice::keep(), StderrReporter)
+            .map_err(FinishFailure::into_error)?;
         Ok(())
     }
 
@@ -775,13 +785,7 @@ impl Pending {
         self.finish_with_steps(upstream, &mut steps, &mut reporter)
     }
 
-    fn finish_with_steps(
-        self,
-        upstream: UpstreamChoice,
-        steps: &mut impl Steps,
-        reporter: &mut impl Reporter,
-    ) -> Result<Outcome, FinishFailure> {
-        let selected: HashSet<UpstreamId> = upstream.ids.into_iter().collect();
+    fn prepare_handoff(&self) -> Result<Option<PathBuf>, FinishFailure> {
         let handoff = self
             .locals
             .iter()
@@ -794,6 +798,17 @@ impl Pending {
             env::set_current_dir(main).map_err(|error| FinishFailure::new(error.into(), None))?;
         }
 
+        Ok(handoff)
+    }
+
+    fn finish_with_steps(
+        self,
+        upstream: UpstreamChoice,
+        steps: &mut impl Steps,
+        reporter: &mut impl Reporter,
+    ) -> Result<Outcome, FinishFailure> {
+        let selected: HashSet<UpstreamId> = upstream.ids.into_iter().collect();
+        let handoff = self.prepare_handoff()?;
         let mut outcome = Outcome {
             failed: false,
             handoff,
@@ -804,6 +819,15 @@ impl Pending {
             Reclamation::Synchronous
         };
         for local in self.locals {
+            if let Some(remote) = &self.prune_remote
+                && let Some(path) = local.target.path()
+                && !local
+                    .still_eligible(remote, path)
+                    .map_err(|e| FinishFailure::new(e, None))?
+            {
+                reporter.emit(format!("Kept {} (worktree changed)", display_path(path)));
+                continue;
+            }
             let display_name = local.target.name().unwrap_or("this worktree");
             if let Some(error) = local.preparation_failure {
                 reporter.emit(format!(
@@ -1372,7 +1396,8 @@ fn build_worktree_assessment(
             // risk. Non-target rows are unreachable, and --force consumes no
             // warnings.
             dirty: assess_worktree && worktree_dirty(&worktree.path),
-            submodules: assess_worktree && worktree_submodules(&worktree.path),
+            submodules: request.missing_modules.contains(&worktree.path)
+                || (assess_worktree && worktree_submodules(&worktree.path)),
             unmerged,
         };
         raw.push((
@@ -1974,6 +1999,7 @@ mod tests {
         git::Worktree {
             path: PathBuf::from(path),
             branch: Some(branch.to_string()),
+            head: None,
             is_main: false,
             locked: false,
             prunable: false,
@@ -1986,6 +2012,7 @@ mod tests {
             git::Worktree {
                 path: PathBuf::from("/tmp/main"),
                 branch: Some("main".to_string()),
+                head: None,
                 is_main: true,
                 locked: false,
                 prunable: false,
@@ -2295,6 +2322,7 @@ mod tests {
             vec![git::Worktree {
                 path: path.clone(),
                 branch: None,
+                head: None,
                 is_main: false,
                 locked: false,
                 prunable: false,
@@ -2649,6 +2677,7 @@ mod tests {
                 upstream: None,
             }],
             main,
+            prune_remote: None,
             upstream_offers: Vec::new(),
             notices: Vec::new(),
         }

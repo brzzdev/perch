@@ -348,30 +348,24 @@ fn ref_present(refname: &str) -> AppResult<bool> {
     }
 }
 
-// SIGINT exits without unwinding, so the handler must also discard the private config.
-static PREVIEW_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+// SIGINT exits without unwinding, so the handler must also be able to drop the preview.
+static PREVIEW_DIR: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
 
-pub(crate) fn discard_preview_config() {
-    if let Some(path) = PREVIEW_DIR
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
-    {
-        let _ = std::fs::remove_file(path.join(".git/config"));
-    }
+pub(crate) fn discard_preview() {
+    *PREVIEW_DIR.lock().unwrap_or_else(PoisonError::into_inner) = None;
 }
 
-pub(crate) struct Preview(tempfile::TempDir);
+pub(crate) struct Preview(PathBuf);
 
 impl Preview {
     pub(crate) fn path(&self) -> &Path {
-        self.0.path()
+        &self.0
     }
 }
 
 impl Drop for Preview {
     fn drop(&mut self) {
-        discard_preview_config();
+        discard_preview();
     }
 }
 
@@ -379,11 +373,11 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
     use std::fmt::Write;
     use std::os::unix::fs::PermissionsExt;
 
-    let preview = Preview(
-        tempfile::Builder::new()
-            .permissions(std::fs::Permissions::from_mode(0o700))
-            .tempdir()?,
-    );
+    let temp = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let preview = Preview(temp.path().to_path_buf());
+    *PREVIEW_DIR.lock().unwrap_or_else(PoisonError::into_inner) = Some(temp);
     let dir = Some(preview.path());
     let format = run(&["rev-parse", "--show-object-format"])?;
     run_in(
@@ -446,7 +440,6 @@ fn copy_preview_config(dir: &Path) -> AppResult<()> {
     }
 
     let config = run(&["config", "--null", "--list", "--show-scope"])?;
-    *PREVIEW_DIR.lock().unwrap_or_else(PoisonError::into_inner) = Some(dir.to_path_buf());
     let mut file = std::fs::OpenOptions::new()
         .append(true)
         .open(dir.join(".git/config"))?;
@@ -2144,11 +2137,20 @@ fn equivalent_to(dir: Option<&Path>, main: Option<&Path>, anchor: &str, tip: &st
     else {
         return false;
     };
-    patch_landed(dir, anchor, tip, &base)
+    patch_landed(dir, main, anchor, tip, &base)
         || touched_paths(dir, &base, tip).is_some_and(|touched| {
             content_present(dir, anchor, tip, &touched)
                 || merge_adds_nothing(dir, main, anchor, tip, &base, &touched)
         })
+}
+
+// Use main's identity and attributes while keeping preview objects in the temporary repository.
+fn write_probe(dir: Option<&Path>, main: Option<&Path>, args: &[&str]) -> Option<String> {
+    let mut command = git_cmd(main);
+    if dir != main {
+        command.env("GIT_OBJECT_DIRECTORY", dir?.join(".git/objects"));
+    }
+    output_text(args.first()?, command.args(args).output().ok()?).ok()
 }
 
 /// Whether the anchor already carries the branch's patch.
@@ -2168,10 +2170,17 @@ fn equivalent_to(dir: Option<&Path>, main: Option<&Path>, anchor: &str, tip: &st
 /// force-delete. So `cherry` is used to *find* the commit that carries the patch
 /// — asking it the other way round names it — and the two are then compared
 /// verbatim, whitespace and all.
-fn patch_landed(dir: Option<&Path>, anchor: &str, tip: &str, base: &str) -> bool {
+fn patch_landed(
+    dir: Option<&Path>,
+    main: Option<&Path>,
+    anchor: &str,
+    tip: &str,
+    base: &str,
+) -> bool {
     let landed = || {
-        let probe = run_in(
+        let probe = write_probe(
             dir,
+            main,
             &[
                 "commit-tree",
                 &format!("{tip}^{{tree}}"),
@@ -2180,8 +2189,7 @@ fn patch_landed(dir: Option<&Path>, anchor: &str, tip: &str, base: &str) -> bool
                 "-m",
                 "perch: equivalence probe",
             ],
-        )
-        .ok()?;
+        )?;
         let probe = probe.trim();
         if !run_in(dir, &["cherry", anchor, probe])
             .ok()?
@@ -2331,29 +2339,21 @@ fn merge_adds_nothing(
         }
         // ADR 0005 has why each of these is pinned.
         let merge_base = format!("--merge-base={base}");
-        let mut merge = git_cmd(main);
-        if dir != main {
-            // Read main's attributes while writing merge objects only in the preview.
-            merge.env("GIT_OBJECT_DIRECTORY", dir?.join(".git/objects"));
-        }
-        let merged = output_text(
-            "merge-tree",
-            merge
-                .args([
-                    "-c",
-                    "merge.renames=false",
-                    "-c",
-                    "merge.renormalize=false",
-                    "merge-tree",
-                    "--write-tree",
-                    &merge_base,
-                    anchor,
-                    tip,
-                ])
-                .output()
-                .ok()?,
-        )
-        .ok()?;
+        let merged = write_probe(
+            dir,
+            main,
+            &[
+                "-c",
+                "merge.renames=false",
+                "-c",
+                "merge.renormalize=false",
+                "merge-tree",
+                "--write-tree",
+                &merge_base,
+                anchor,
+                tip,
+            ],
+        )?;
         let anchor_tree = resolve(dir, &format!("{anchor}^{{tree}}"))?;
         Some(merged.lines().next()? == anchor_tree)
     };
@@ -2931,8 +2931,8 @@ pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
     if PREVIEW_DIR
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .as_deref()
-        == Some(dir)
+        .as_ref()
+        .is_some_and(|preview| preview.path() == dir)
     {
         // The preview already has the includes resolved for the original checkout.
         cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")

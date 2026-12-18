@@ -245,6 +245,8 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
             && !removal::contains_dir(wt, Some(&shell))
             && (cwd == shell || !removal::contains_dir(wt, Some(&cwd)))
             && let Some(admin) = wt.prune_registration(&common, &prune.worktrees)
+            && !shell.starts_with(&admin)
+            && !cwd.starts_with(&admin)
             && prune.covers(wt, &admin)
         {
             prune.registrations.insert(wt.path.clone(), admin.clone());

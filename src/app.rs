@@ -127,7 +127,7 @@ pub(crate) fn run_invocation(
 /// unwinding — the Ctrl-C handler, which `process::exit`s and so runs no
 /// destructor. A no-op where nothing is running.
 pub fn terminate_background_work() {
-    git::discard_preview_config();
+    git::discard_preview();
     prefetch::terminate_active();
     #[cfg(unix)]
     crate::session::end_foreground();

@@ -2795,6 +2795,15 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
         &work,
         &["config", "--worktree", "remote.origin.url", "./remote"],
     );
+    git(
+        &path,
+        &[
+            "config",
+            "--worktree",
+            "remote.origin.url",
+            bare.path().to_str().unwrap(),
+        ],
+    );
     let subdir = work.join("subdir");
     fs::create_dir(&subdir).unwrap();
     let refs = git(&work, &["show-ref"]).stdout;
@@ -2823,6 +2832,35 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
         fs::read_to_string(log).unwrap(),
         format!("{}\n", resolved.display())
     );
+}
+
+#[test]
+fn wt_prune_respects_the_main_checkouts_merge_attributes_in_a_preview() {
+    let (_bare, parent, work) = setup_with_parent();
+    land_two_edits(&work, Landing::SquashWithAnExtraHunk);
+    let path = parent.path().join("held");
+    git(
+        &work,
+        &["worktree", "add", path.to_str().unwrap(), "feature"],
+    );
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        preview.status.success() && text.contains("Would remove feature"),
+        "{text}"
+    );
+
+    fs::write(work.join(".gitattributes"), "f.txt merge=union\n").unwrap();
+    for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"][..]] {
+        let output = perch_args(&work, args);
+        let text = stderr_str(&output);
+        assert!(output.status.success() && path.exists(), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("feature") && line.contains('↑')),
+            "{text}"
+        );
+    }
 }
 
 #[test]
@@ -2915,8 +2953,11 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
 
 #[test]
 fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
-    let (_bare, parent, work) = setup_with_parent();
+    let (bare, parent, work) = setup_with_parent();
     let (_submodule, feature) = add_worktree_with_initialized_submodule(&work, &parent);
+    let gone = add_worktree(&work, &parent, "gone");
+    git(&gone, &["push", "-u", "origin", "gone"]);
+    git(bare.path(), &["branch", "-D", "gone"]);
     let safe = add_worktree(&work, &parent, "safe");
     let moved = add_worktree_detached(&work, parent.path(), "moved");
     let ticked = add_worktree(&work, &parent, "ticked");
@@ -2934,6 +2975,7 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     session.send(b" ");
     session.wait_for("[x] ticked");
     git(&published, &["push", "-u", "origin", "published"]);
+    commit_in(&gone, "unique", "local work since the prompt");
     commit_in(&moved, "outside", "detached work since the prompt");
     fs::write(feature.join("new"), "after the prompt").unwrap();
     session.send(b"\r");
@@ -2942,6 +2984,7 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     assert!(text.contains('◆') && !text.contains("[ ] safe"), "{text}");
     assert!(!safe.exists() && feature.join("new").exists(), "{text}");
     assert!(moved.join("outside").exists(), "{text}");
+    assert!(gone.join("unique").exists(), "{text}");
     assert!(published.exists() && !ticked.exists(), "{text}");
     assert!(unticked.join("mine").exists(), "{text}");
 }
@@ -2974,6 +3017,43 @@ fn wt_prune_preserves_a_paused_rebases_autostash() {
     assert_eq!(
         fs::read_to_string(path.join("file.txt")).unwrap(),
         "unsaved"
+    );
+}
+
+#[test]
+fn wt_prune_keeps_a_topic_when_origin_is_a_different_server_in_its_worktree() {
+    let (bare, parent, work) = setup_with_parent();
+    add_bare_remote(parent.path(), &work, "fork");
+    let path = add_worktree(&work, &parent, "topic");
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
+    git(&work, &["config", "--unset", "remote.origin.url"]);
+    for (checkout, url) in [
+        (&work, bare.path()),
+        (&path, &parent.path().join("fork.git")),
+    ] {
+        git(
+            checkout,
+            &[
+                "config",
+                "--worktree",
+                "remote.origin.url",
+                url.to_str().unwrap(),
+            ],
+        );
+    }
+    git(&path, &["push", "-u", "origin", "topic"]);
+
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        output.status.success() && path.exists() && local_branch_exists(&work, "topic"),
+        "{}",
+        stderr_str(&output)
+    );
+    assert!(
+        preview.status.success() && stderr_str(&preview).contains("Would keep"),
+        "{}",
+        stderr_str(&preview)
     );
 }
 

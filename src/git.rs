@@ -375,7 +375,6 @@ impl Drop for Preview {
     }
 }
 
-/// A dry run needs the fetched refs and equivalence probes without writing either to the repository.
 pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
     use std::fmt::Write;
     use std::os::unix::fs::PermissionsExt;
@@ -482,16 +481,11 @@ fn copy_preview_config(dir: &Path) -> AppResult<()> {
     Ok(())
 }
 
-pub(crate) fn preview_fetch(dir: &Path, remote: &str) -> FetchOutcome {
-    let root = run(&["rev-parse", "--show-toplevel"])
-        .or_else(|_| run(&["rev-parse", "--absolute-git-dir"]));
-    let Ok(root) = root else {
-        return FetchOutcome::Failed("cannot locate the repository root".into());
-    };
+fn preview_fetch(dir: &Path, remote: &str, root: &Path) -> FetchOutcome {
     let mut command = git_cmd(Some(dir));
     command
         .arg("-C")
-        .arg(root.trim_end_matches('\n'))
+        .arg(root)
         .arg("--git-dir")
         .arg(dir.join(".git"))
         .args([
@@ -1225,6 +1219,82 @@ pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
     Ok(sweep(None, remote, None, None)?.stale)
 }
 
+pub(crate) struct Prune {
+    config: Vec<String>,
+    pub fetch: FetchOutcome,
+    pub remote: String,
+    url: Option<String>,
+    pub worktrees: Vec<Worktree>,
+}
+
+impl Prune {
+    pub(crate) fn start(preview: Option<&Path>) -> AppResult<Self> {
+        let remote = current_remote(None, current_branch(None)?.as_deref());
+        let root = run(&["rev-parse", "--show-toplevel"])
+            .or_else(|_| run(&["rev-parse", "--absolute-git-dir"]))?;
+        let root = Path::new(root.trim_end_matches('\n'));
+        let config = config_entries(None);
+        let url = fetch_url(None, root, &remote);
+        let fetch = match preview {
+            Some(dir) => preview_fetch(dir, &remote, root),
+            None => fetch(None, &remote),
+        };
+        Ok(Self {
+            config,
+            fetch,
+            remote,
+            url,
+            worktrees: worktree_list()?,
+        })
+    }
+
+    // Shared tracking refs only describe the server and refspecs that populated them.
+    pub(crate) fn covers(&self, wt: &Worktree, admin: &Path) -> bool {
+        let Some(name) = wt.branch.as_deref() else {
+            return true;
+        };
+        let config = config_entries(Some(admin));
+        if config.is_empty()
+            || self.config.is_empty()
+            || config
+                .iter()
+                .any(|entry| config_key(entry) == "perch.keep" && config_value(entry) == Some(name))
+        {
+            return false;
+        }
+        let tracks = |entry: &&String| matches!(branch_config_key(config_key(entry)), Some((branch, "remote" | "merge")) if branch == name);
+        let mut tracking = config.iter().filter(tracks).peekable();
+        let tracked = tracking.peek().is_some();
+        if !tracking.eq(self.config.iter().filter(tracks)) {
+            return false;
+        }
+        if !tracked {
+            return true;
+        }
+        let fetch = format!("remote.{}.fetch", self.remote);
+        let mapping = |entry: &&String| config_key(entry) == fetch;
+        config
+            .iter()
+            .filter(mapping)
+            .eq(self.config.iter().filter(mapping))
+            && self.url.is_some()
+            && self.url == fetch_url(Some(admin), &wt.path, &self.remote)
+    }
+}
+
+fn fetch_url(dir: Option<&Path>, root: &Path, remote: &str) -> Option<String> {
+    let url = remote_url(dir, remote)?;
+    if Path::new(&url).is_absolute() || !names_one_repository(&url) {
+        return root
+            .join(url)
+            .canonicalize()
+            .ok()?
+            .to_str()
+            .map(String::from);
+    }
+    Some(url)
+}
+
 pub(crate) struct Sweep {
     anchor: Option<String>,
     protected: HashSet<String>,
@@ -1384,6 +1454,10 @@ pub struct Worktree {
 }
 
 impl Worktree {
+    pub(crate) fn same_checkout(&self, other: &Self) -> bool {
+        self.path == other.path && self.branch == other.branch && self.head == other.head
+    }
+
     fn reached_by(&self, dir: Option<&Path>, anchor: &str) -> bool {
         self.head
             .as_ref()
@@ -1849,6 +1923,7 @@ pub enum ProofRef {
 #[must_use]
 pub fn equivalent_branches(
     dir: Option<&Path>,
+    main: Option<&Path>,
     remote: &str,
     candidates: &[&str],
 ) -> HashMap<String, Proof> {
@@ -1879,7 +1954,7 @@ pub fn equivalent_branches(
             // another. The name is kept only for that later re-check.
             let (anchor_tip, anchor_ref) = usable
                 .into_iter()
-                .find(|(anchor_tip, _)| equivalent_to(dir, anchor_tip, &tip))?;
+                .find(|(anchor_tip, _)| equivalent_to(dir, main, anchor_tip, &tip))?;
             let proof = Proof {
                 against: ProofRef::Local(anchor_ref.clone()),
                 against_tip: anchor_tip.clone(),
@@ -2026,7 +2101,7 @@ pub(crate) fn proof_ref_tip(dir: Option<&Path>, against: &ProofRef) -> Option<St
 /// `anchor` is a resolved commit, not a ref name, so every question is asked of
 /// the same anchor the [`Proof`] will record. Every step is a question, so a git
 /// that refuses one answers "not equivalent" and says nothing about it.
-fn equivalent_to(dir: Option<&Path>, anchor: &str, tip: &str) -> bool {
+fn equivalent_to(dir: Option<&Path>, main: Option<&Path>, anchor: &str, tip: &str) -> bool {
     if run_in(dir, &["merge-base", "--is-ancestor", tip, anchor]).is_ok() {
         return true;
     }
@@ -2039,7 +2114,7 @@ fn equivalent_to(dir: Option<&Path>, anchor: &str, tip: &str) -> bool {
     patch_landed(dir, anchor, tip, &base)
         || touched_paths(dir, &base, tip).is_some_and(|touched| {
             content_present(dir, anchor, tip, &touched)
-                || merge_adds_nothing(dir, anchor, tip, &base, &touched)
+                || merge_adds_nothing(dir, main, anchor, tip, &base, &touched)
         })
 }
 
@@ -2171,13 +2246,14 @@ fn content_present(dir: Option<&Path>, anchor: &str, tip: &str, touched: &[Strin
 /// one that may run on any touched path proves nothing; ADR 0005 has the limits.
 fn merge_adds_nothing(
     dir: Option<&Path>,
+    main: Option<&Path>,
     anchor: &str,
     tip: &str,
     base: &str,
     touched: &[String],
 ) -> bool {
     let adds_nothing = || {
-        let config = config_entries(dir);
+        let config = config_entries(main);
         // A repository's config is never empty, so this is a failed read.
         if config.is_empty() {
             return None;
@@ -2197,7 +2273,7 @@ fn merge_adds_nothing(
         }
         // The merge reads no attributes from the index, so neither may this.
         let no_index = PathBuf::from(
-            run_in(dir, &["rev-parse", "--absolute-git-dir"])
+            run_in(main, &["rev-parse", "--absolute-git-dir"])
                 .ok()?
                 .trim(),
         )
@@ -2208,7 +2284,7 @@ fn merge_adds_nothing(
         }
         let attrs = output_text(
             "check-attr",
-            git_cmd(dir)
+            git_cmd(main)
                 .args(["check-attr", "-z", "merge", "--"])
                 .args(touched)
                 .env("GIT_INDEX_FILE", &no_index)
@@ -2222,19 +2298,27 @@ fn merge_adds_nothing(
         }
         // ADR 0005 has why each of these is pinned.
         let merge_base = format!("--merge-base={base}");
-        let merged = run_in(
-            dir,
-            &[
-                "-c",
-                "merge.renames=false",
-                "-c",
-                "merge.renormalize=false",
-                "merge-tree",
-                "--write-tree",
-                &merge_base,
-                anchor,
-                tip,
-            ],
+        let mut merge = git_cmd(main);
+        if dir != main {
+            // Read main's attributes while writing merge objects only in the preview.
+            merge.env("GIT_OBJECT_DIRECTORY", dir?.join(".git/objects"));
+        }
+        let merged = output_text(
+            "merge-tree",
+            merge
+                .args([
+                    "-c",
+                    "merge.renames=false",
+                    "-c",
+                    "merge.renormalize=false",
+                    "merge-tree",
+                    "--write-tree",
+                    &merge_base,
+                    anchor,
+                    tip,
+                ])
+                .output()
+                .ok()?,
         )
         .ok()?;
         let anchor_tree = resolve(dir, &format!("{anchor}^{{tree}}"))?;

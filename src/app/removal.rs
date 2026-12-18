@@ -135,9 +135,13 @@ impl BranchRequest {
     }
 }
 
-pub(crate) struct WorktreeRequest {
+struct PruneAssessment {
     missing: HashMap<PathBuf, PathBuf>,
     preview: Option<PathBuf>,
+}
+
+pub(crate) struct WorktreeRequest {
+    prune: Option<PruneAssessment>,
     worktrees: Vec<git::Worktree>,
     /// The directory perch runs in, which `.` names.
     cwd: Option<PathBuf>,
@@ -157,8 +161,7 @@ impl WorktreeRequest {
     ) -> Self {
         Self {
             worktrees,
-            missing: HashMap::new(),
-            preview: None,
+            prune: None,
             shell_directory: cwd.clone(),
             cwd,
             target: target.map(str::to_string),
@@ -168,8 +171,10 @@ impl WorktreeRequest {
 
     pub(crate) fn for_prune(self, dir: Option<&Path>, missing: HashMap<PathBuf, PathBuf>) -> Self {
         Self {
-            missing,
-            preview: dir.map(Path::to_path_buf),
+            prune: Some(PruneAssessment {
+                missing,
+                preview: dir.map(Path::to_path_buf),
+            }),
             ..self
         }
     }
@@ -264,6 +269,18 @@ enum OwnedTarget {
 }
 
 impl OwnedTarget {
+    fn from_worktree(worktree: git::Worktree) -> Self {
+        match worktree.branch {
+            Some(name) => Self::Held {
+                name,
+                path: worktree.path,
+            },
+            None => Self::Worktree {
+                path: worktree.path,
+            },
+        }
+    }
+
     fn borrowed(&self) -> Target<'_> {
         match self {
             Self::Branch { name } => Target::Branch { name },
@@ -465,7 +482,7 @@ impl Assessment {
             kind: self.kind,
             locals,
             main: self.main,
-            prune_remote: None,
+            prune: None,
             upstream_offers: Vec::new(),
             notices: Vec::new(),
         };
@@ -571,12 +588,7 @@ struct PlannedLocal {
 }
 
 impl PlannedLocal {
-    fn prune_reclamation(
-        &self,
-        remote: &str,
-        fetch: &git::FetchOutcome,
-        path: &Path,
-    ) -> AppResult<Option<Reclamation>> {
+    fn prune_reclamation(&self, prune: &git::Prune, path: &Path) -> AppResult<Option<Reclamation>> {
         let worktrees = git::worktree_list()?;
         let Some(wt) = worktrees.iter().find(|wt| wt.path == path) else {
             return Ok(None);
@@ -585,7 +597,13 @@ impl PlannedLocal {
         else {
             return Ok(None);
         };
-        if wt.branch.as_deref() != self.target.name() || !wt.still_qualifies(remote, fetch)? {
+        if !prune
+            .worktrees
+            .iter()
+            .any(|original| original.same_checkout(wt))
+            || !prune.covers(wt, &admin)
+            || !wt.still_qualifies(&prune.remote, &prune.fetch)?
+        {
             return Ok(None);
         }
         if wt.prunable
@@ -640,7 +658,7 @@ impl Reporter for StderrReporter {
 /// A fully chosen Removal. Dropping it is cancellation; only [`Self::finish`]
 /// can cross the mutation point.
 pub(crate) struct Pending {
-    prune_remote: Option<(String, git::FetchOutcome)>,
+    prune: Option<git::Prune>,
     kind: RequestKind,
     locals: Vec<PlannedLocal>,
     main: Option<PathBuf>,
@@ -778,12 +796,8 @@ impl Pending {
         Ok(())
     }
 
-    pub(crate) fn finish_prune(
-        mut self,
-        remote: String,
-        fetch: git::FetchOutcome,
-    ) -> AppResult<()> {
-        self.prune_remote = Some((remote, fetch));
+    pub(crate) fn finish_prune(mut self, prune: git::Prune) -> AppResult<()> {
+        self.prune = Some(prune);
         self.finish(UpstreamChoice::keep(), StderrReporter)
             .map_err(FinishFailure::into_error)?;
         Ok(())
@@ -827,11 +841,11 @@ impl Pending {
             handoff,
         };
         for local in self.locals {
-            let reclamation = if let Some((remote, fetch)) = &self.prune_remote
+            let reclamation = if let Some(prune) = &self.prune
                 && let Some(path) = local.target.path()
             {
                 let Some(reclamation) = local
-                    .prune_reclamation(remote, fetch, path)
+                    .prune_reclamation(prune, path)
                     .map_err(|e| FinishFailure::new(e, None))?
                 else {
                     reporter.emit(format!("Kept {} (worktree changed)", display_path(path)));
@@ -1022,7 +1036,7 @@ fn assess_stale(request: StaleRequest) -> Assessment {
     let judgement = BranchJudgement::read(
         main.as_deref(),
         &remote,
-        ServerProof::Skip,
+        BranchCheck::Local,
         request
             .stale
             .iter()
@@ -1147,19 +1161,19 @@ fn stale_ground_label(ground: git::Ground) -> &'static str {
     }
 }
 
-/// Whether an unfetched upstream is asked of its server.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ServerProof {
-    Ask,
-    Skip,
+enum BranchCheck<'a> {
+    AskServer,
+    Local,
+    Prune { preview: Option<&'a Path> },
 }
 
-impl ServerProof {
+impl BranchCheck<'_> {
     fn for_target(target: Option<&str>) -> Self {
         if target.is_some() {
-            Self::Ask
+            Self::AskServer
         } else {
-            Self::Skip
+            Self::Local
         }
     }
 }
@@ -1178,14 +1192,21 @@ impl BranchJudgement {
     fn read<'a>(
         main: Option<&Path>,
         remote: &str,
-        server: ServerProof,
+        check: BranchCheck<'_>,
         deletable: impl Iterator<Item = &'a str>,
     ) -> Self {
+        let dir = match check {
+            BranchCheck::Prune { preview } => preview.or(main),
+            _ => main,
+        };
         let Ok(git::Refusals {
             unfetched,
             unmerged,
-        }) = git::unmerged_branches(main)
+        }) = git::unmerged_branches(dir)
         else {
+            if !matches!(check, BranchCheck::Prune { .. }) {
+                return Self::default();
+            }
             return Self {
                 proven: HashMap::new(),
                 unmerged: deletable
@@ -1196,8 +1217,8 @@ impl BranchJudgement {
         let candidates: Vec<&str> = deletable
             .filter(|name| unmerged.contains_key(*name))
             .collect();
-        let mut proven = git::equivalent_branches(main, remote, &candidates);
-        if server == ServerProof::Ask {
+        let mut proven = git::equivalent_branches(dir, main, remote, &candidates);
+        if check == BranchCheck::AskServer {
             let unproven: Vec<_> = candidates
                 .into_iter()
                 .filter(|name| !proven.contains_key(*name))
@@ -1237,7 +1258,7 @@ fn assess_branches(request: BranchRequest) -> AppResult<Assessment> {
     let judgement = BranchJudgement::read(
         Some(&main),
         &remote,
-        ServerProof::for_target(request.target.as_deref()),
+        BranchCheck::for_target(request.target.as_deref()),
         request.branches.iter().map(String::as_str).filter(|name| {
             reachable(name)
                 && request.current.as_deref() != Some(*name)
@@ -1400,9 +1421,14 @@ fn build_worktree_assessment(
                     == Some(LocalId(index)))
     };
     let judgement = BranchJudgement::read(
-        Some(request.preview.as_deref().unwrap_or(&main)),
+        Some(&main),
         &remote,
-        ServerProof::for_target(request.target.as_deref()),
+        match &request.prune {
+            Some(prune) => BranchCheck::Prune {
+                preview: prune.preview.as_deref(),
+            },
+            None => BranchCheck::for_target(request.target.as_deref()),
+        },
         removable
             .iter()
             .enumerate()
@@ -1414,7 +1440,11 @@ fn build_worktree_assessment(
         let contains_shell = contains_dir(&worktree, request.shell_directory.as_deref());
         let (unmerged, proof) = judgement.of(worktree.branch.as_deref());
         let mut risk = Risk::default();
-        if let Some(admin) = request.missing.get(&worktree.path) {
+        if let Some(admin) = request
+            .prune
+            .as_ref()
+            .and_then(|prune| prune.missing.get(&worktree.path))
+        {
             risk = Risk::missing(admin);
         } else if !worktree.prunable && reachable(index) {
             risk.dirty = worktree_dirty(&worktree.path);
@@ -1425,17 +1455,8 @@ fn build_worktree_assessment(
             worktree_row_name(&worktree, current == Some(LocalId(index))),
             risk.markers(),
         ));
-        let target = match worktree.branch {
-            Some(name) => OwnedTarget::Held {
-                name,
-                path: worktree.path,
-            },
-            None => OwnedTarget::Worktree {
-                path: worktree.path,
-            },
-        };
         locals.push(AssessedLocal {
-            target,
+            target: OwnedTarget::from_worktree(worktree),
             risk,
             proof,
             named_error: None,
@@ -1886,12 +1907,9 @@ fn remove_worktree_in_background(
     };
     let deregister = |steps: &mut dyn Steps, forcing| {
         if let Some(expected) = expected
-            && !git::worktree_list()?.iter().any(|wt| {
-                wt.path == path
-                    && wt.branch == expected.branch
-                    && wt.head == expected.head
-                    && !wt.locked
-            })
+            && !git::worktree_list()?
+                .iter()
+                .any(|wt| wt.same_checkout(expected) && !wt.locked)
         {
             return Ok(git::WorktreeRemoveOutcome::Failed(
                 "worktree changed".into(),
@@ -2711,7 +2729,7 @@ mod tests {
                 upstream: None,
             }],
             main,
-            prune_remote: None,
+            prune: None,
             upstream_offers: Vec::new(),
             notices: Vec::new(),
         }

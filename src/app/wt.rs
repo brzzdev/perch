@@ -221,7 +221,6 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         .ok_or_else(|| std::io::Error::other("cannot locate the shell directory"))?
         .canonicalize()?;
     let cwd = env::current_dir()?.canonicalize()?;
-    let remote = git::current_remote(None, git::current_branch(None)?.as_deref());
     let preview = if options.dry_run {
         let worktrees = git::worktree_list()?;
         Some(git::preview_repository(&main_of(&worktrees)?.path)?)
@@ -229,33 +228,32 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         None
     };
     let dir = preview.as_ref().map(git::Preview::path);
-    let fetch = match dir {
-        Some(dir) => git::preview_fetch(dir, &remote),
-        None => git::fetch(None, &remote),
-    };
-    report_fetch_failure(&fetch);
-    let worktrees = git::worktree_list()?;
-    let sweep = git::sweep(dir, &remote, None, Some(&fetch))?;
+    let prune = git::Prune::start(dir)?;
+    report_fetch_failure(&prune.fetch);
+    let sweep = git::sweep(dir, &prune.remote, None, Some(&prune.fetch))?;
     let common = git::common_dir()?.canonicalize()?;
     let mut missing = HashMap::new();
     let mut candidates = Vec::new();
-    for wt in &worktrees {
+    for wt in &prune.worktrees {
         if wt.is_main {
             candidates.push(wt.clone());
             continue;
         }
-        let registration = wt.prune_registration(&common, &worktrees);
-        let protected = registration.is_none()
-            || removal::contains_dir(wt, Some(&shell))
-            || removal::contains_dir(wt, Some(&cwd));
-        if !protected && sweep.qualifies(dir, wt) {
-            if wt.prunable
-                && let Some(admin) = registration
-            {
-                missing.insert(wt.path.clone(), admin);
+        let qualifies = sweep.qualifies(dir, wt);
+        let eligible = (qualifies || wt.branch.is_none())
+            && !removal::contains_dir(wt, Some(&shell))
+            && !removal::contains_dir(wt, Some(&cwd));
+        let Some(admin) = eligible
+            .then(|| wt.prune_registration(&common, &prune.worktrees))
+            .flatten()
+            .filter(|admin| prune.covers(wt, admin))
+        else {
+            if options.dry_run {
+                eprintln!("Would keep {}", display_path(&wt.path));
             }
-            candidates.push(wt.clone());
-        } else if !protected && wt.branch.is_none() {
+            continue;
+        };
+        if !qualifies {
             let action = if options.dry_run {
                 "Would keep"
             } else {
@@ -266,9 +264,12 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
                 display_path(&wt.path),
                 marker::Marker::Unmerged(None)
             );
-        } else if options.dry_run {
-            eprintln!("Would keep {}", display_path(&wt.path));
+            continue;
         }
+        if wt.prunable {
+            missing.insert(wt.path.clone(), admin);
+        }
+        candidates.push(wt.clone());
     }
     let assessment = removal::assess(removal::Request::Worktrees(
         removal::WorktreeRequest::new(candidates, None, None, git::Forcing::Unforced)
@@ -276,7 +277,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
     ))?;
     let choice = prune_choice(&assessment, options)?;
     if let Some(choice) = choice {
-        assessment.choose(choice)?.finish_prune(remote, fetch)?;
+        assessment.choose(choice)?.finish_prune(prune)?;
     }
     Ok(())
 }

@@ -257,7 +257,7 @@ enum RequestKind {
 
 enum Reclamation {
     Background,
-    Prune(git::Worktree),
+    Prune(git::Worktree, PathBuf),
     Synchronous,
 }
 
@@ -594,6 +594,7 @@ impl PlannedLocal {
             .worktrees
             .iter()
             .any(|original| original.same_checkout(wt))
+            || prune.registrations.get(path) != Some(&admin)
             || !prune.covers(wt, &admin)
             || !wt.still_qualifies(&prune.remote, &prune.fetch)?
         {
@@ -607,7 +608,7 @@ impl PlannedLocal {
                 return Ok(None);
             }
         }
-        Ok(Some(Reclamation::Prune(wt.clone())))
+        Ok(Some(Reclamation::Prune(wt.clone(), admin)))
     }
 }
 
@@ -1820,14 +1821,14 @@ fn remove<'a>(
     if let Some(path) = target.path() {
         let worktree = match reclamation {
             Reclamation::Background => remove_worktree_in_background(path, license, steps)?,
-            Reclamation::Synchronous | Reclamation::Prune(_) => {
+            Reclamation::Synchronous | Reclamation::Prune(..) => {
                 let state = steps.worktree_state(path);
-                if let Reclamation::Prune(expected) = reclamation
-                    && !git::worktree_list()?.iter().any(|wt| {
+                if let Reclamation::Prune(expected, admin) = reclamation
+                    && (!git::worktree_list()?.iter().any(|wt| {
                         wt.same_checkout(&expected)
                             && !wt.locked
                             && wt.prunable == expected.prunable
-                    })
+                    }) || git::registered_path(&admin) != Some(path.join(".git")))
                 {
                     git::WorktreeRemoveOutcome::Failed("worktree changed".into())
                 } else {

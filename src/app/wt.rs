@@ -229,7 +229,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         None
     };
     let dir = preview.as_ref().map(git::Preview::path);
-    let prune = git::Prune::start(dir)?;
+    let mut prune = git::Prune::start(dir)?;
     report_fetch_failure(&prune.fetch);
     let sweep = git::sweep(dir, &prune.remote, None, Some(&prune.fetch))?;
     let common = git::common_dir()?.canonicalize()?;
@@ -243,10 +243,11 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         let qualifies = sweep.qualifies(dir, wt);
         if qualifies
             && !removal::contains_dir(wt, Some(&shell))
-            && !removal::contains_dir(wt, Some(&cwd))
+            && (cwd == shell || !removal::contains_dir(wt, Some(&cwd)))
             && let Some(admin) = wt.prune_registration(&common, &prune.worktrees)
             && prune.covers(wt, &admin)
         {
+            prune.registrations.insert(wt.path.clone(), admin.clone());
             if wt.prunable {
                 missing.insert(wt.path.clone(), admin);
             }

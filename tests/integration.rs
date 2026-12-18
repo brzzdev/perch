@@ -2973,6 +2973,41 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
 }
 
 #[test]
+fn wt_prune_keeps_the_shell_when_its_checkout_moves_to_a_ticked_path() {
+    let (_bare, parent, work) = setup_with_parent();
+    let shell = add_worktree_detached(&work, parent.path(), "shell");
+    let ticked = add_worktree_detached(&work, parent.path(), "ticked");
+    fs::write(shell.join("mine"), "keep").unwrap();
+    fs::write(ticked.join("discard"), "selected").unwrap();
+    let mut session = PtySession::spawn(perch_pty_command(
+        &shell,
+        &["-C", work.to_str().unwrap(), "wt", "prune"],
+    ));
+    session.wait_for("ticked");
+    session.send(b" ");
+    session.wait_for("[x]");
+    let moved = ticked.with_file_name("moved");
+    for (from, to) in [(&ticked, &moved), (&shell, &ticked)] {
+        git(
+            &work,
+            &[
+                "worktree",
+                "move",
+                from.to_str().unwrap(),
+                to.to_str().unwrap(),
+            ],
+        );
+    }
+    session.send(b"\r");
+    let output = session.finish();
+    assert!(
+        ticked.join("mine").exists(),
+        "{}",
+        String::from_utf8_lossy(&output)
+    );
+}
+
+#[test]
 fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     let (bare, parent, work) = setup_with_parent();
     let (_submodule, feature) = add_worktree_with_initialized_submodule(&work, &parent);
@@ -3492,6 +3527,7 @@ fn br_rm_refuses_an_unmerged_branch_non_interactively_until_forced() {
     git(work.path(), &["switch", "-c", "feature"]);
     commit_in(work.path(), "feature.txt", "feature work");
     git(work.path(), &["switch", "main"]);
+    git(work.path(), &["tag", "feature"]);
 
     let refused = perch_args(work.path(), &["br", "rm", "feature"]);
 

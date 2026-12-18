@@ -84,7 +84,7 @@ pub fn tracked_remote(dir: Option<&Path>, branch: &str) -> Option<String> {
 }
 
 pub fn local_branches() -> AppResult<Vec<String>> {
-    let output = run(&["branch", "--format=%(refname:short)"])?;
+    let output = run(&["branch", "--format=%(refname:strip=2)"])?;
     let branches = output.lines().map(String::from).collect();
     Ok(branches)
 }
@@ -1250,6 +1250,7 @@ pub(crate) struct Prune {
     config: Vec<String>,
     pub fetch: FetchOutcome,
     main: Option<PathBuf>,
+    pub registrations: HashMap<PathBuf, PathBuf>,
     pub remote: String,
     url: Option<String>,
     pub worktrees: Vec<Worktree>,
@@ -1273,6 +1274,7 @@ impl Prune {
             config,
             fetch,
             main,
+            registrations: HashMap::new(),
             remote,
             url,
             worktrees,
@@ -1564,7 +1566,7 @@ impl Worktree {
     }
 }
 
-fn registered_path(admin: &Path) -> Option<PathBuf> {
+pub(crate) fn registered_path(admin: &Path) -> Option<PathBuf> {
     let gitfile = std::fs::read_to_string(admin.join("gitdir")).ok()?;
     let path = gitfile.trim_end_matches('\n');
     let mut base = admin;
@@ -1950,10 +1952,7 @@ pub enum ProofRef {
 /// The anchor's local copy is asked first, then its remote counterpart: a forge
 /// merge lands on the remote, so a local copy left unpulled has never seen it.
 ///
-/// `dir` must be the worktree the delete will run from, so what is proven here
-/// and what is re-checked there are read through the same root. Refs are shared,
-/// so the two agree anyway; asking from one place is what keeps that a fact
-/// rather than a coincidence.
+/// A preview supplies its own refs and objects but uses the main checkout's merge attributes.
 #[must_use]
 pub fn equivalent_branches(
     dir: Option<&Path>,

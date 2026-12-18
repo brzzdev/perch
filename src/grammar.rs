@@ -242,7 +242,7 @@ impl Completion {
     pub(crate) fn render<'a>(&self, candidates: impl IntoIterator<Item = &'a str>) -> String {
         let mut output = String::new();
         for candidate in candidates {
-            if !self.position.eats(candidate) {
+            if !candidate.contains(['\n', '\r']) && !self.position.eats(candidate) {
                 output.push_str(candidate);
                 output.push('\n');
             }

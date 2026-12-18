@@ -255,9 +255,9 @@ enum RequestKind {
     Worktrees,
 }
 
-enum Reclamation {
+enum Reclamation<'a> {
     Background,
-    Prune(git::Worktree, PathBuf),
+    Prune(git::Worktree, &'a git::Directory),
     Synchronous,
 }
 
@@ -581,7 +581,11 @@ struct PlannedLocal {
 }
 
 impl PlannedLocal {
-    fn prune_reclamation(&self, prune: &git::Prune, path: &Path) -> AppResult<Option<Reclamation>> {
+    fn prune_reclamation<'a>(
+        &self,
+        prune: &'a git::Prune,
+        path: &Path,
+    ) -> AppResult<Option<Reclamation<'a>>> {
         let worktrees = git::worktree_list()?;
         let Some(wt) = worktrees.iter().find(|wt| wt.path == path) else {
             return Ok(None);
@@ -590,8 +594,12 @@ impl PlannedLocal {
         else {
             return Ok(None);
         };
+        let Some(registration) = prune.registrations.get(path) else {
+            return Ok(None);
+        };
         if !prune.worktrees.contains(wt)
-            || prune.registrations.get(path) != Some(&admin)
+            || registration.path != admin
+            || !registration.unchanged()
             || !prune.covers(wt, &admin)
             || !wt.still_qualifies(&prune.remote, &prune.fetch)?
         {
@@ -605,7 +613,7 @@ impl PlannedLocal {
                 return Ok(None);
             }
         }
-        Ok(Some(Reclamation::Prune(wt.clone(), admin)))
+        Ok(Some(Reclamation::Prune(wt.clone(), registration)))
     }
 }
 
@@ -1811,7 +1819,7 @@ impl Steps for GitSteps {
 fn remove<'a>(
     target: Target<'a>,
     license: &License,
-    reclamation: Reclamation,
+    reclamation: Reclamation<'_>,
     steps: &mut impl Steps,
 ) -> AppResult<Report<'a>> {
     let mut report = Report {
@@ -1828,7 +1836,8 @@ fn remove<'a>(
                 let state = steps.worktree_state(path);
                 if let Reclamation::Prune(expected, admin) = reclamation
                     && (!git::worktree_list()?.contains(&expected)
-                        || git::registered_path(&admin) != Some(path.join(".git")))
+                        || !admin.unchanged()
+                        || git::registered_path(&admin.path) != Some(path.join(".git")))
                 {
                     git::WorktreeRemoveOutcome::Failed("worktree changed".into())
                 } else {
@@ -2062,12 +2071,8 @@ mod tests {
         worktrees.insert(
             0,
             git::Worktree {
-                path: PathBuf::from("/tmp/main"),
-                branch: Some("main".to_string()),
-                head: None,
                 is_main: true,
-                locked: false,
-                prunable: false,
+                ..test_worktree("main", "/tmp/main")
             },
         );
         worktrees

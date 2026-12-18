@@ -224,7 +224,6 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         .canonicalize()?;
     let cwd = env::current_dir()?.canonicalize()?;
     let protected = [shell.as_path(), cwd.as_path()];
-    let staged = super::reclamation::recover((!options.dry_run).then_some(&protected))?;
     let preview = if options.dry_run {
         let worktrees = git::worktree_list()?;
         Some(git::preview_repository(&main_of(&worktrees)?.path)?)
@@ -233,6 +232,8 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
     };
     let dir = preview.as_ref().map(git::Preview::path);
     let mut prune = git::Prune::start(dir, &shell, &cwd)?;
+    let retry = !options.dry_run && prune.directories_unchanged();
+    let staged = super::reclamation::recover(retry.then_some(&protected))?;
     report_fetch_failure(&prune.fetch);
     let sweep = git::sweep(dir, &prune.remote, None, Some(&prune.fetch))?;
     let common = git::common_dir()?.canonicalize()?;
@@ -256,7 +257,9 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
             if wt.prunable {
                 missing.insert(wt.path.clone(), admin.clone());
             }
-            prune.registrations.insert(wt.path.clone(), admin);
+            prune
+                .registrations
+                .insert(wt.path.clone(), git::Directory::open(admin)?);
             candidates.push(wt.clone());
         } else if !qualifies && wt.branch.is_none() {
             let action = if options.dry_run { WOULD_KEEP } else { "Kept" };

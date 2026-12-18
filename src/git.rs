@@ -1268,12 +1268,32 @@ pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
     Ok(sweep(None, remote, None, None)?.stale)
 }
 
+// Holding the directory open prevents inode reuse while the picker is open.
+pub(crate) struct Directory {
+    pub path: PathBuf,
+    handle: std::fs::File,
+}
+
+impl Directory {
+    pub(crate) fn open(path: PathBuf) -> std::io::Result<Self> {
+        let handle = std::fs::File::open(&path)?;
+        Ok(Self { path, handle })
+    }
+
+    pub(crate) fn unchanged(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+
+        matches!((self.handle.metadata(), self.path.metadata()), (Ok(before), Ok(now))
+            if before.dev() == now.dev() && before.ino() == now.ino())
+    }
+}
+
 pub(crate) struct Prune {
     config: Vec<String>,
     pub fetch: FetchOutcome,
     main: Option<PathBuf>,
-    protected: [(PathBuf, std::fs::Metadata); 2],
-    pub registrations: HashMap<PathBuf, PathBuf>,
+    protected: [Directory; 2],
+    pub registrations: HashMap<PathBuf, Directory>,
     pub remote: String,
     url: Option<String>,
     pub worktrees: Vec<Worktree>,
@@ -1282,8 +1302,8 @@ pub(crate) struct Prune {
 impl Prune {
     pub(crate) fn start(preview: Option<&Path>, shell: &Path, cwd: &Path) -> AppResult<Self> {
         let protected = [
-            (shell.to_owned(), shell.metadata()?),
-            (cwd.to_owned(), cwd.metadata()?),
+            Directory::open(shell.to_owned())?,
+            Directory::open(cwd.to_owned())?,
         ];
         let remote = current_remote(None, current_branch(None)?.as_deref());
         let root = run(&["rev-parse", "--show-toplevel"])
@@ -1310,12 +1330,7 @@ impl Prune {
     }
 
     pub(crate) fn directories_unchanged(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-
-        self.protected.iter().all(|(path, before)| {
-            path.metadata()
-                .is_ok_and(|now| now.dev() == before.dev() && now.ino() == before.ino())
-        })
+        self.protected.iter().all(Directory::unchanged)
     }
 
     // Shared tracking refs only describe the server and refspecs that populated them.
@@ -1621,7 +1636,14 @@ pub fn worktree_list() -> AppResult<Vec<Worktree>> {
 /// matters where the cwd may have just been removed, or may belong to another
 /// repository entirely.
 pub fn worktree_list_in(dir: Option<&Path>) -> AppResult<Vec<Worktree>> {
-    let output = run_in(dir, &["worktree", "list", "--porcelain", "-z"])?;
+    let output = git_cmd(dir)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output()?;
+    let output =
+        String::from_utf8(checked_stdout("worktree list", output)?).map_err(|_| Error::Git {
+            command: "worktree list".into(),
+            message: "worktree listing contains invalid UTF-8".into(),
+        })?;
     let mut worktrees: Vec<Worktree> = Vec::new();
     // Each porcelain record starts with a `worktree <path>` line; the attributes
     // that follow apply to it until the next such line. Build the record in place
@@ -3034,6 +3056,10 @@ fn run_in(dir: Option<&Path>, args: &[&str]) -> AppResult<String> {
 }
 
 fn output_text(command: &str, output: Output) -> AppResult<String> {
+    checked_stdout(command, output).map(String::from_utf8_lossy_owned)
+}
+
+fn checked_stdout(command: &str, output: Output) -> AppResult<Vec<u8>> {
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(Error::Git {
@@ -3041,7 +3067,7 @@ fn output_text(command: &str, output: Output) -> AppResult<String> {
             message: stderr.trim().to_string(),
         });
     }
-    Ok(String::from_utf8_lossy_owned(output.stdout))
+    Ok(output.stdout)
 }
 
 #[cfg(test)]

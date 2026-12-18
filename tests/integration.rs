@@ -1023,6 +1023,7 @@ fn wt_rm_complete_lists_every_name_rm_accepts() {
 
     // Detached: no branch, so its directory name is the only handle on it.
     add_worktree_detached(&work, parent.path(), "spike");
+    add_worktree_detached(&work, parent.path(), "un\nticked");
 
     // Prunable: registered but gone from disk, which is what `wt rm` is for.
     let gone = add_worktree_branch(&work, parent.path(), "abandoned");
@@ -3020,6 +3021,8 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     let safe = add_worktree(&work, &parent, "safe");
     let changed = add_worktree(&work, &parent, "changed");
     let moved = add_worktree_detached(&work, parent.path(), "moved");
+    let replaced = add_worktree_detached(&work, parent.path(), "replaced");
+    fs::write(replaced.join("old"), "discard").unwrap();
     let ticked = add_worktree(&work, &parent, "ticked");
     fs::write(ticked.join("discard"), "selected").unwrap();
     let published = add_worktree(&work, &parent, "published");
@@ -3042,13 +3045,16 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     session.wait_for("[ ] feature");
     session.send(b" ");
     session.wait_for("[x] feature");
-    session.send(b"\x1b[B");
-    session.send(b" ");
+    session.send(b"\x1b[B \x1b[B ");
     session.wait_for("[x] ticked");
     git(&work, &["config", "--worktree", "perch.keep", "kept"]);
     git(&published, &["push", "-u", "origin", "published"]);
     commit_in(&gone, "unique", "local work since the prompt");
     commit_in(&moved, "outside", "detached work since the prompt");
+    let path = replaced.to_str().unwrap();
+    git(&work, &["worktree", "remove", "--force", path]);
+    git(&work, &["worktree", "add", "--detach", path, "HEAD^"]);
+    fs::write(replaced.join("mine"), "new checkout").unwrap();
     fs::write(changed.join("mine"), "after the prompt").unwrap();
     fs::write(feature.join("new"), "after the prompt").unwrap();
     session.send(b"\r");
@@ -3064,6 +3070,7 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     }
     assert!(!safe.exists() && feature.join("new").exists(), "{text}");
     assert!(moved.join("outside").exists(), "{text}");
+    assert!(replaced.join("mine").exists(), "{text}");
     assert!(gone.join("unique").exists(), "{text}");
     assert!(changed.join("mine").exists(), "{text}");
     assert!(kept.exists(), "{text}");
@@ -3284,6 +3291,24 @@ fn wt_prune_spares_a_replacement_repository_even_when_forced() {
     let output = perch_args(&work, &["wt", "prune", "--force"]);
     assert!(
         output.status.success() && replaced.join("only").exists(),
+        "{}",
+        stderr_str(&output)
+    );
+}
+
+#[test]
+fn wt_prune_never_deletes_a_branch_named_like_a_lossy_decoding() {
+    let (_bare, parent, work) = setup_with_parent();
+    let path = add_worktree_detached(&work, parent.path(), "missing");
+    let admin = git(&path, &["rev-parse", "--absolute-git-dir"]);
+    git(&work, &["branch", "a\u{fffd}"]);
+    let head = Path::new(stdout_str(&admin).trim()).join("HEAD");
+    fs::write(head, b"ref: refs/heads/a\xff\n").unwrap();
+    fs::remove_dir_all(path).unwrap();
+
+    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        local_branch_exists(&work, "a\u{fffd}"),
         "{}",
         stderr_str(&output)
     );

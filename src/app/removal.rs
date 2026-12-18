@@ -841,6 +841,12 @@ impl Pending {
             let reclamation = if let Some(prune) = &self.prune
                 && let Some(path) = local.target.path()
             {
+                if !prune.directories_unchanged() {
+                    reporter.emit(
+                        "Stopped pruning because the shell or working directory moved.".into(),
+                    );
+                    break;
+                }
                 let Some(reclamation) = local
                     .prune_reclamation(prune, path)
                     .map_err(|e| FinishFailure::new(e, None))?

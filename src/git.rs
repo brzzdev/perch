@@ -500,6 +500,14 @@ fn prune_fetch(
     if config.is_empty() {
         return FetchOutcome::Failed("could not verify fetch refspecs".into());
     }
+    let group = format!("remotes.{remote}");
+    if remote.starts_with('-')
+        || config
+            .iter()
+            .any(|entry| config_key(entry).eq_ignore_ascii_case(&group))
+    {
+        return FetchOutcome::Failed("prune requires a single remote".into());
+    }
     let key = format!("remote.{remote}.fetch");
     for entry in config.iter().filter(|entry| config_key(entry) == key) {
         let Some((_, dest)) = config_value(entry).and_then(|spec| spec.split_once(':')) else {
@@ -1261,6 +1269,7 @@ pub(crate) struct Prune {
     config: Vec<String>,
     pub fetch: FetchOutcome,
     main: Option<PathBuf>,
+    protected: [(PathBuf, std::fs::Metadata); 2],
     pub registrations: HashMap<PathBuf, PathBuf>,
     pub remote: String,
     url: Option<String>,
@@ -1268,7 +1277,11 @@ pub(crate) struct Prune {
 }
 
 impl Prune {
-    pub(crate) fn start(preview: Option<&Path>) -> AppResult<Self> {
+    pub(crate) fn start(preview: Option<&Path>, shell: &Path, cwd: &Path) -> AppResult<Self> {
+        let protected = [
+            (shell.to_owned(), shell.metadata()?),
+            (cwd.to_owned(), cwd.metadata()?),
+        ];
         let remote = current_remote(None, current_branch(None)?.as_deref());
         let root = run(&["rev-parse", "--show-toplevel"])
             .or_else(|_| run(&["rev-parse", "--absolute-git-dir"]))?;
@@ -1285,10 +1298,20 @@ impl Prune {
             config,
             fetch,
             main,
+            protected,
             registrations: HashMap::new(),
             remote,
             url,
             worktrees,
+        })
+    }
+
+    pub(crate) fn directories_unchanged(&self) -> bool {
+        use std::os::unix::fs::MetadataExt;
+
+        self.protected.iter().all(|(path, before)| {
+            path.metadata()
+                .is_ok_and(|now| now.dev() == before.dev() && now.ino() == before.ino())
         })
     }
 

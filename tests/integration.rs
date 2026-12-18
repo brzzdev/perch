@@ -3199,6 +3199,15 @@ fn wt_prune_never_fetches_into_local_branches() {
             "{text}"
         );
     }
+    add_bare_remote(parent.path(), &work, "fork");
+    git(&work, &["config", "remotes.both", "origin fork"]);
+    git(&work, &["config", "branch.main.remote", "both"]);
+    let output = perch_args(&work, &["wt", "prune"]);
+    assert!(
+        output.status.success() && local_branch_exists(&work, "release/kept"),
+        "{}",
+        stderr_str(&output)
+    );
 }
 
 #[test]

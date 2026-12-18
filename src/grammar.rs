@@ -855,8 +855,8 @@ const WORKTREE_HELP: &str = concat!(
     "\n",
     "Options:\n",
     "      --dry-run    Preview the prune without removing anything\n",
-    "      --no-switch  Create or find the worktree without switching to it\n",
     "  -f, --force      Skip the confirmation for uncommitted or unmerged work\n",
+    "      --no-switch  Create or find the worktree without switching to it\n",
 );
 
 #[cfg(test)]

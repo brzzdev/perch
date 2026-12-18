@@ -1293,7 +1293,8 @@ impl Directory {
     pub(crate) fn unchanged(&self) -> bool {
         use std::os::unix::fs::MetadataExt;
 
-        matches!((self.handle.metadata(), self.path.metadata()), (Ok(before), Ok(now))
+        self.path.canonicalize().is_ok_and(|path| path == self.path)
+            && matches!((self.handle.metadata(), self.path.metadata()), (Ok(before), Ok(now))
             if before.dev() == now.dev() && before.ino() == now.ino())
     }
 }
@@ -1604,7 +1605,7 @@ impl Worktree {
                 .ok()?
                 .flatten()
                 .map(|entry| entry.path())
-                .find(|admin| registered_path(admin).as_ref() == Some(&gitfile));
+                .find(|admin| self.registered_at(admin));
         }
         if !gitfile.symlink_metadata().ok()?.is_file() {
             return None;
@@ -1618,13 +1619,22 @@ impl Worktree {
         let admin = PathBuf::from(resolved.trim_end_matches('\n'))
             .canonicalize()
             .ok()?;
-        (admin.parent()? == registrations
-            && registered_path(&admin)? == gitfile.canonicalize().ok()?)
-        .then_some(admin)
+        (admin.parent()? == registrations && self.registered_at(&admin)).then_some(admin)
+    }
+
+    pub(crate) fn registered_at(&self, admin: &Path) -> bool {
+        let Some(registered) = registered_path(admin) else {
+            return false;
+        };
+        let gitfile = self.path.join(".git");
+        if self.prunable {
+            return registered == gitfile;
+        }
+        gitfile.canonicalize().is_ok_and(|path| path == registered)
     }
 }
 
-pub(crate) fn registered_path(admin: &Path) -> Option<PathBuf> {
+fn registered_path(admin: &Path) -> Option<PathBuf> {
     let gitfile = std::fs::read_to_string(admin.join("gitdir")).ok()?;
     let path = gitfile.trim_end_matches('\n');
     let mut base = admin;

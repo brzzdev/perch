@@ -2750,18 +2750,14 @@ fn wt_recreates_worktree_whose_directory_was_deleted_by_hand() {
 #[test]
 fn wt_ls_lists_all_worktrees() {
     let (_bare, parent, work) = setup_with_parent();
-
-    git(&work, &["branch", "feature"]);
-    let path = parent.path().join("worktrees").join("repo").join("feature");
-    git(
-        &work,
-        &["worktree", "add", path.to_str().unwrap(), "feature"],
-    );
+    add_worktree(&work, &parent, "feature");
+    add_worktree_detached(&work, parent.path(), "two\nlines");
 
     let output = perch_args(&work, &["wt", "ls"]);
     assert!(output.status.success(), "stderr: {}", stderr_str(&output));
 
     let out = stdout_str(&output);
+    assert!(out.contains(r"two\nlines"), "{out}");
     assert!(out.contains("main"), "ls should mention main; got: {out}");
     assert!(
         out.contains("feature"),
@@ -2979,9 +2975,10 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
 }
 
 #[test]
-fn wt_prune_keeps_the_shell_when_its_checkout_moves_to_a_ticked_path() {
+fn wt_prune_spares_a_shell_moved_under_a_ticked_checkout() {
     let (_bare, parent, work) = setup_with_parent();
-    let shell = add_worktree_detached(&work, parent.path(), "shell");
+    let shell = parent.path().join("shell");
+    fs::create_dir(&shell).unwrap();
     let ticked = add_worktree_detached(&work, parent.path(), "ticked");
     fs::write(shell.join("mine"), "keep").unwrap();
     fs::write(ticked.join("discard"), "selected").unwrap();
@@ -2992,22 +2989,13 @@ fn wt_prune_keeps_the_shell_when_its_checkout_moves_to_a_ticked_path() {
     session.wait_for("ticked");
     session.send(b" ");
     session.wait_for("[x]");
-    let moved = ticked.with_file_name("moved");
-    for (from, to) in [(&ticked, &moved), (&shell, &ticked)] {
-        git(
-            &work,
-            &[
-                "worktree",
-                "move",
-                from.to_str().unwrap(),
-                to.to_str().unwrap(),
-            ],
-        );
-    }
+    let moved = ticked.join("shell");
+    fs::rename(&shell, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &shell).unwrap();
     session.send(b"\r");
     let output = session.finish();
     assert!(
-        ticked.join("mine").exists(),
+        moved.join("mine").exists(),
         "{}",
         String::from_utf8_lossy(&output)
     );
@@ -5386,6 +5374,10 @@ fn a_staged_record_deregisters_before_reclaiming_after_a_crash() {
     fs::rename(&original, &trash).unwrap();
     let record = reclamation_record("staged", &original, &trash);
     git(&work, &["config", "--add", RECLAMATION_KEY, &record]);
+    let old = original.parent().unwrap();
+    let moved = old.with_file_name("moved");
+    fs::rename(old, &moved).unwrap();
+    std::os::unix::fs::symlink(moved, old).unwrap();
 
     for shell in [&trash, &admin] {
         let output = perch_args(shell, &["-C", work.to_str().unwrap(), "wt", "prune"]);

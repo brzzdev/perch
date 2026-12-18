@@ -203,14 +203,12 @@ pub(crate) fn run_ls() -> AppResult<()> {
     for (w, status) in worktrees.iter().zip(&statuses) {
         let label = w.branch.as_deref().unwrap_or("(detached)");
         let main_mark = if w.is_main { "*" } else { " " };
+        let path = super::single_line_path(w.path.display().to_string());
         if status_width == 0 {
-            println!("{main_mark} {label:max_branch$}  {}", w.path.display());
+            println!("{main_mark} {label:max_branch$}  {path}");
         } else {
             let pad = " ".repeat(status_width - measure_text_width(status));
-            println!(
-                "{main_mark} {label:max_branch$}  {status}{pad}  {}",
-                w.path.display()
-            );
+            println!("{main_mark} {label:max_branch$}  {status}{pad}  {path}");
         }
     }
     Ok(())
@@ -246,7 +244,8 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         }
         let qualifies = sweep.qualifies(dir, wt);
         if qualifies
-            && !staged.contains(&wt.path)
+            && (staged.is_empty()
+                || !staged.contains(&super::reclamation::resolve_parent(&wt.path)))
             && !removal::contains_dir(wt, Some(&shell))
             && (cwd == shell || !removal::contains_dir(wt, Some(&cwd)))
             && let Some(admin) = wt.prune_registration(&common, &prune.worktrees)

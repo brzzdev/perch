@@ -95,25 +95,30 @@ pub(super) struct Staged {
     pub(super) _lock: Option<File>,
 }
 
+// A staged checkout may already be missing beneath a symlinked parent.
+pub(super) fn resolve_parent(path: &Path) -> PathBuf {
+    match (
+        path.parent().and_then(|p| p.canonicalize().ok()),
+        path.file_name(),
+    ) {
+        (Some(parent), Some(name)) => parent.join(name),
+        _ => path.to_owned(),
+    }
+}
+
 /// Staged registrations belong to recovery even when a retry is deferred.
 pub(super) fn recover(retry_from: Option<&[&Path]>) -> AppResult<Vec<PathBuf>> {
     let common = git::common_dir()?.canonicalize()?;
     let registrations = common.join("worktrees");
     let mut staged = Vec::new();
     for record in configured_records(&common.join("config"))? {
-        // The original may be missing, but both recorded paths share a parent.
-        let Some(parent) = record.trash.parent() else {
-            continue;
-        };
-        let resolved = parent.canonicalize().unwrap_or_else(|_| parent.to_owned());
-        let resolve = |path: &Path| resolved.join(path.file_name().unwrap_or_default());
         if record.state == State::Staged {
-            staged.push(resolve(&record.original));
+            staged.push(resolve_parent(&record.original));
         }
         let Some(protected) = retry_from else {
             continue;
         };
-        let trash = resolve(&record.trash);
+        let trash = resolve_parent(&record.trash);
         if protected.iter().any(|dir| {
             dir.starts_with(&trash)
                 || trash.starts_with(dir)

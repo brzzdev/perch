@@ -885,6 +885,10 @@ pub(crate) fn display_path(path: &Path) -> String {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
     };
+    single_line_path(path)
+}
+
+fn single_line_path(path: String) -> String {
     if path.contains(char::is_control) {
         format!("{path:?}")
     } else {

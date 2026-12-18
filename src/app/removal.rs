@@ -1837,7 +1837,7 @@ fn remove<'a>(
                 if let Reclamation::Prune(expected, admin) = reclamation
                     && (!git::worktree_list()?.contains(&expected)
                         || !admin.unchanged()
-                        || git::registered_path(&admin.path) != Some(path.join(".git")))
+                        || !expected.registered_at(&admin.path))
                 {
                     git::WorktreeRemoveOutcome::Failed("worktree changed".into())
                 } else {

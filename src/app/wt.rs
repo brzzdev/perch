@@ -217,10 +217,14 @@ pub(crate) fn run_ls() -> AppResult<()> {
 }
 
 pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -> AppResult<()> {
+    use std::os::unix::fs::MetadataExt;
+
     let shell = shell_directory
         .ok_or_else(|| std::io::Error::other("cannot locate the shell directory"))?
         .canonicalize()?;
     let cwd = env::current_dir()?.canonicalize()?;
+    let identity = |path: &Path| path.metadata().map(|m| (m.dev(), m.ino()));
+    let protected = [identity(&shell)?, identity(&cwd)?];
     let preview = if options.dry_run {
         let worktrees = git::worktree_list()?;
         Some(git::preview_repository(&main_of(&worktrees)?.path)?)
@@ -249,10 +253,10 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
             && !cwd.starts_with(&admin)
             && prune.covers(wt, &admin)
         {
-            prune.registrations.insert(wt.path.clone(), admin.clone());
             if wt.prunable {
-                missing.insert(wt.path.clone(), admin);
+                missing.insert(wt.path.clone(), admin.clone());
             }
+            prune.registrations.insert(wt.path.clone(), admin);
             candidates.push(wt.clone());
         } else if !qualifies && wt.branch.is_none() {
             let action = if options.dry_run {
@@ -275,6 +279,10 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
     ))?;
     let choice = prune_choice(&assessment, options)?;
     if let Some(choice) = choice {
+        if [identity(&shell).ok(), identity(&cwd).ok()] != protected.map(Some) {
+            eprintln!("Skipped prune because the shell or working directory moved.");
+            return Ok(());
+        }
         assessment.choose(choice)?.finish_prune(prune)?;
     }
     Ok(())

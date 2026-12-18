@@ -390,12 +390,30 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
         ],
     )?;
     let git_dir = preview.path().join(".git");
-    let common = common_dir()?;
-    std::fs::write(
-        git_dir.join("objects/info/alternates"),
-        format!("{}\n", common.join("objects").display()),
-    )?;
-    let shallow = common.join("shallow");
+    let mut objects = run(&[
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-path",
+        "objects",
+    ])?;
+    if std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES").is_some() {
+        // Git resolves relative and quoted alternate paths in the original repository.
+        let stores = output_text(
+            "count-objects",
+            git_cmd(None)
+                .env("LC_ALL", "C")
+                .args(["count-objects", "-v"])
+                .output()?,
+        )?;
+        for path in stores
+            .lines()
+            .filter_map(|line| line.strip_prefix("alternate: "))
+        {
+            let _ = writeln!(objects, "{path}");
+        }
+    }
+    std::fs::write(git_dir.join("objects/info/alternates"), objects)?;
+    let shallow = common_dir()?.join("shallow");
     if shallow.try_exists()? {
         std::fs::copy(shallow, git_dir.join("shallow"))?;
     }

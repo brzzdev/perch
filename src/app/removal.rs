@@ -31,6 +31,10 @@ struct Risk {
 }
 
 impl Risk {
+    fn any(self) -> bool {
+        self.dirty || self.submodules || self.unmerged.is_some()
+    }
+
     fn missing(admin: &Path) -> Self {
         Self {
             dirty: git::index_dirty(admin),
@@ -346,8 +350,7 @@ impl Assessment {
     }
 
     pub(crate) fn risky(&self, id: LocalId) -> bool {
-        let risk = self.locals[id.0].risk;
-        risk.dirty || risk.submodules || risk.unmerged.is_some()
+        self.locals[id.0].risk.any()
     }
 
     pub(crate) fn legend(&self) -> Option<&str> {
@@ -1178,10 +1181,18 @@ impl BranchJudgement {
         server: ServerProof,
         deletable: impl Iterator<Item = &'a str>,
     ) -> Self {
-        let git::Refusals {
+        let Ok(git::Refusals {
             unfetched,
             unmerged,
-        } = git::unmerged_branches(main).unwrap_or_default();
+        }) = git::unmerged_branches(main)
+        else {
+            return Self {
+                proven: HashMap::new(),
+                unmerged: deletable
+                    .map(|name| (name.to_owned(), git::Unmerged::NoUpstream))
+                    .collect(),
+            };
+        };
         let candidates: Vec<&str> = deletable
             .filter(|name| unmerged.contains_key(*name))
             .collect();

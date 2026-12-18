@@ -2991,6 +2991,17 @@ fn wt_prune_keeps_a_published_topic_when_its_remote_was_not_refreshed() {
         stderr_str(&output)
     );
     git(&work, &["config", "branch.main.remote", "fork"]);
+    git(
+        &work,
+        &["config", "--add", "remote.fork.fetch", "^refs/heads/top*"],
+    );
+    let excluded = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        excluded.status.success() && path.exists(),
+        "{}",
+        stderr_str(&excluded)
+    );
+    git(&work, &["config", "--unset", "remote.fork.fetch", "^\\^"]);
     git(&work, &["remote", "set-url", "fork", "./unreachable"]);
     let output = perch_args(&work, &["wt", "prune", "--force"]);
     assert!(
@@ -2998,6 +3009,24 @@ fn wt_prune_keeps_a_published_topic_when_its_remote_was_not_refreshed() {
         "{}",
         stderr_str(&output)
     );
+}
+
+#[test]
+fn wt_prune_keeps_unmerged_work_when_the_main_checkout_is_unborn() {
+    let (bare, parent, work) = setup_with_parent();
+    let topic = add_worktree(&work, &parent, "topic");
+    commit_in(&topic, "unique", "only here");
+    git(&topic, &["push", "-u", "origin", "topic"]);
+    git(bare.path(), &["branch", "-D", "topic"]);
+    git(&work, &["switch", "--orphan", "new-main"]);
+    for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"][..]] {
+        let output = perch_args(&work, args);
+        assert!(
+            output.status.success() && topic.exists() && stderr_str(&output).contains('↑'),
+            "{}",
+            stderr_str(&output)
+        );
+    }
 }
 
 #[test]

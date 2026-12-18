@@ -221,13 +221,13 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         .ok_or_else(|| std::io::Error::other("cannot locate the shell directory"))?
         .canonicalize()?;
     let cwd = env::current_dir()?.canonicalize()?;
-    let worktrees = git::worktree_list()?;
-    let main = main_of(&worktrees)?;
     let remote = git::current_remote(None, git::current_branch(None)?.as_deref());
-    let preview = options
-        .dry_run
-        .then(|| git::preview_repository(&main.path))
-        .transpose()?;
+    let preview = if options.dry_run {
+        let worktrees = git::worktree_list()?;
+        Some(git::preview_repository(&main_of(&worktrees)?.path)?)
+    } else {
+        None
+    };
     let dir = preview.as_ref().map(git::Preview::path);
     let fetch = match dir {
         Some(dir) => git::preview_fetch(dir, &remote),

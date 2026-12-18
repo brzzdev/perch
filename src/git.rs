@@ -349,15 +349,15 @@ fn ref_present(refname: &str) -> AppResult<bool> {
 }
 
 // SIGINT exits without unwinding, so the handler must also discard the private config.
-static PREVIEW_CONFIG: Mutex<Option<PathBuf>> = Mutex::new(None);
+static PREVIEW_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub(crate) fn discard_preview_config() {
-    if let Some(path) = PREVIEW_CONFIG
+    if let Some(path) = PREVIEW_DIR
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .take()
     {
-        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path.join(".git/config"));
     }
 }
 
@@ -426,13 +426,15 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
     run_with_stdin(dir, &["update-ref", "--stdin"], updates.as_bytes())?;
     if let Some(head) = resolve(Some(main), "HEAD") {
         run_in(dir, &["update-ref", "--no-deref", "HEAD", &head])?;
+    } else if let Ok(unborn) = run_in(Some(main), &["symbolic-ref", "HEAD"]) {
+        run_in(dir, &["symbolic-ref", "HEAD", unborn.trim()])?;
     }
-    copy_preview_config(&git_dir)?;
+    copy_preview_config(preview.path())?;
     Ok(preview)
 }
 
 // Resolve includes in the original checkout and keep sensitive values off the command line.
-fn copy_preview_config(git_dir: &Path) -> AppResult<()> {
+fn copy_preview_config(dir: &Path) -> AppResult<()> {
     use std::io::Write;
 
     fn quoted(value: &str) -> String {
@@ -443,15 +445,14 @@ fn copy_preview_config(git_dir: &Path) -> AppResult<()> {
     }
 
     let config = run(&["config", "--null", "--list", "--show-scope"])?;
-    let path = git_dir.join("config");
-    *PREVIEW_CONFIG
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(path.clone());
-    let mut file = std::fs::OpenOptions::new().append(true).open(path)?;
+    *PREVIEW_DIR.lock().unwrap_or_else(PoisonError::into_inner) = Some(dir.to_path_buf());
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(dir.join(".git/config"))?;
     let mut fields = config.split_terminator('\0');
     while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
         let key = config_key(entry);
-        if !matches!(scope, "local" | "worktree")
+        if !matches!(scope, "global" | "local" | "system" | "worktree")
             || key.starts_with("include.")
             || key.starts_with("includeif.")
             || matches!(
@@ -482,53 +483,42 @@ fn copy_preview_config(git_dir: &Path) -> AppResult<()> {
 }
 
 pub(crate) fn preview_fetch(dir: &Path, remote: &str) -> FetchOutcome {
-    let Ok(root) = run(&["rev-parse", "--show-toplevel"]) else {
-        return FetchOutcome::Failed("cannot locate the worktree root".into());
+    let root = run(&["rev-parse", "--show-toplevel"])
+        .or_else(|_| run(&["rev-parse", "--absolute-git-dir"]));
+    let Ok(root) = root else {
+        return FetchOutcome::Failed("cannot locate the repository root".into());
     };
-    let mut command = git_cmd(None);
-    command.current_dir(root.trim_end_matches('\n'));
-    for name in REPOSITORY_VARIABLES {
-        command.env_remove(name);
-    }
-    let result = command
+    let mut command = git_cmd(Some(dir));
+    command
+        .arg("-C")
+        .arg(root.trim_end_matches('\n'))
         .arg("--git-dir")
         .arg(dir.join(".git"))
         .args([
             "-c",
             "core.hooksPath=/dev/null",
-            "fetch",
-            "--quiet",
-            "--prune",
-            "--no-recurse-submodules",
-            remote,
-        ])
-        .output();
-    match result {
-        Ok(output) if output.status.success() => FetchOutcome::Ok,
-        Ok(output) => {
-            FetchOutcome::Failed(String::from_utf8_lossy(&output.stderr).trim().to_string())
-        }
-        Err(error) => FetchOutcome::Failed(error.to_string()),
-    }
+            "-c",
+            "fetch.recurseSubmodules=false",
+        ]);
+    fetch_with(command, remote)
 }
 
-/// Fetches `remote`, once more where the first attempt lost a ref lock to a
-/// concurrent fetch of the same remote.
 #[must_use]
 pub fn fetch(dir: Option<&Path>, remote: &str) -> FetchOutcome {
-    match fetch_once(dir, remote) {
-        FetchOutcome::Failed(detail) if is_lost_ref_lock_error(&detail) => fetch_once(dir, remote),
+    fetch_with(git_cmd(dir), remote)
+}
+
+/// Retry once when a concurrent fetch of the same remote won the ref lock.
+fn fetch_with(mut command: Command, remote: &str) -> FetchOutcome {
+    command.env("LC_ALL", "C").args(fetch_args(remote));
+    match fetch_once(&mut command) {
+        FetchOutcome::Failed(detail) if is_lost_ref_lock_error(&detail) => fetch_once(&mut command),
         outcome => outcome,
     }
 }
 
-/// Runs in the C locale, so git's stderr can be matched by its English text.
-fn fetch_once(dir: Option<&Path>, remote: &str) -> FetchOutcome {
-    let output = match git_cmd(dir)
-        .env("LC_ALL", "C")
-        .args(fetch_args(remote))
-        .output()
-    {
+fn fetch_once(command: &mut Command) -> FetchOutcome {
+    let output = match command.output() {
         Ok(output) => output,
         Err(e) => return FetchOutcome::Failed(e.to_string()),
     };
@@ -1256,6 +1246,18 @@ impl Sweep {
     }
 }
 
+fn excludes_upstream(refspec: &str, upstream: &str) -> bool {
+    let Some(pattern) = refspec.strip_prefix('^') else {
+        return false;
+    };
+    match pattern.split_once('*') {
+        Some((prefix, suffix)) => upstream
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.ends_with(suffix)),
+        None => upstream == pattern,
+    }
+}
+
 pub(crate) fn sweep(
     dir: Option<&Path>,
     remote: &str,
@@ -1298,10 +1300,19 @@ pub(crate) fn sweep(
     let mut branches = stale_from(&refs, &unfetched, &merged, anchor.as_ref());
 
     branches.retain(|b| !protected.contains(&b.name));
+    let refspecs = if fetch.is_some() {
+        config_values(&format!("remote.{remote}.fetch"))
+    } else {
+        Vec::new()
+    };
     protected.extend(unfetched.into_iter().map(str::to_owned));
     for (name, branch) in refs {
         let published = if branch.gone() {
-            branch.upstream_remote != remote || !matches!(fetch, Some(FetchOutcome::Ok))
+            branch.upstream_remote != remote
+                || !matches!(fetch, Some(FetchOutcome::Ok))
+                || refspecs
+                    .iter()
+                    .any(|spec| excludes_upstream(spec, branch.upstream_branch))
         } else {
             !branch.upstream_branch.is_empty()
                 && !anchor.as_ref().is_some_and(|a| branch.tracks(a.branch))
@@ -2795,6 +2806,16 @@ pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
         return cmd;
     };
     cmd.arg("-C").arg(dir);
+    if PREVIEW_DIR
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_deref()
+        == Some(dir)
+    {
+        // The preview already has the includes resolved for the original checkout.
+        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
     let inherited_here = INHERITED_REPOSITORY.get().filter(|inherited| {
         dir.canonicalize()
             .is_ok_and(|canonical| inherited.roots.contains(&canonical))

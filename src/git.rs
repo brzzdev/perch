@@ -401,11 +401,13 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
         git_dir.join("objects/info/alternates"),
         format!("{}\n", common.join("objects").display()),
     )?;
+    let shallow = common.join("shallow");
+    if shallow.try_exists()? {
+        std::fs::copy(shallow, git_dir.join("shallow"))?;
+    }
     let refs = run(&[
         "for-each-ref",
         "--format=%(refname) %(objectname) %(symref)",
-        "refs/heads",
-        "refs/remotes",
     ])?;
     run_in(dir, &["config", "core.hooksPath", "/dev/null"])?;
     let mut updates = String::new();
@@ -1370,25 +1372,23 @@ pub(crate) fn sweep(
     let mut branches = stale_from(&refs, &unfetched, &merged, anchor.as_ref());
 
     branches.retain(|b| !protected.contains(&b.name));
-    let refspecs = if fetch.is_some() {
-        config_values(&format!("remote.{remote}.fetch"))
-    } else {
-        Vec::new()
-    };
-    protected.extend(unfetched.into_iter().map(str::to_owned));
-    for (name, branch) in refs {
-        let published = if branch.gone() {
-            branch.upstream_remote != remote
-                || !matches!(fetch, Some(FetchOutcome::Ok))
-                || refspecs
-                    .iter()
-                    .any(|spec| excludes_upstream(spec, branch.upstream_branch))
-        } else {
-            !branch.upstream_branch.is_empty()
-                && !anchor.as_ref().is_some_and(|a| branch.tracks(a.branch))
-        };
-        if published {
-            protected.insert(name.to_owned());
+    if let Some(fetch) = fetch {
+        let refspecs = config_values(&format!("remote.{remote}.fetch"));
+        protected.extend(unfetched.into_iter().map(str::to_owned));
+        for (name, branch) in refs {
+            let published = if branch.gone() {
+                branch.upstream_remote != remote
+                    || !matches!(fetch, FetchOutcome::Ok)
+                    || refspecs
+                        .iter()
+                        .any(|spec| excludes_upstream(spec, branch.upstream_branch))
+            } else {
+                !branch.upstream_branch.is_empty()
+                    && !anchor.as_ref().is_some_and(|a| branch.tracks(a.branch))
+            };
+            if published {
+                protected.insert(name.to_owned());
+            }
         }
     }
     branches.sort_by(|a, b| a.name.cmp(&b.name));
@@ -2480,7 +2480,12 @@ impl From<bool> for Forcing {
 /// failure rather than escalated.
 pub fn worktree_remove(path: &Path, forcing: Forcing) -> AppResult<WorktreeRemoveOutcome> {
     let path_str = path_to_str(path)?;
-    let mut args = vec!["worktree", "remove"];
+    let mut args = vec![
+        "-c",
+        "status.showUntrackedFiles=normal",
+        "worktree",
+        "remove",
+    ];
     if forcing == Forcing::Forced {
         args.push("--force");
     }

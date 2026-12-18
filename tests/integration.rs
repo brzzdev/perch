@@ -2870,12 +2870,23 @@ fn wt_prune_keeps_detached_work_outside_the_anchor_and_protects_the_shell() {
     let shell = add_worktree_detached(&work, parent.path(), "shell");
     let unique = add_worktree_detached(&work, parent.path(), "unique");
     commit_in(&unique, "new", "only here");
+    git(&work, &["worktree", "lock", unique.to_str().unwrap()]);
     let missing = add_worktree_detached(&work, parent.path(), "missing");
     fs::remove_dir_all(missing).unwrap();
     let orphan = add_worktree_detached(&work, parent.path(), "orphan");
     commit_in(&orphan, "only", "no other ref");
     fs::remove_dir_all(orphan).unwrap();
 
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        preview.status.success()
+            && text
+                .lines()
+                .any(|line| line.contains("unique") && line.contains('↑')),
+        "{text}"
+    );
+    git(&work, &["worktree", "unlock", unique.to_str().unwrap()]);
     let output = perch_args(&shell, &["-C", work.to_str().unwrap(), "wt", "prune"]);
     let stderr = stderr_str(&output);
     assert!(
@@ -2959,12 +2970,14 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     git(&gone, &["push", "-u", "origin", "gone"]);
     git(bare.path(), &["branch", "-D", "gone"]);
     let safe = add_worktree(&work, &parent, "safe");
+    let changed = add_worktree(&work, &parent, "changed");
     let moved = add_worktree_detached(&work, parent.path(), "moved");
     let ticked = add_worktree(&work, &parent, "ticked");
     fs::write(ticked.join("discard"), "selected").unwrap();
     let published = add_worktree(&work, &parent, "published");
     let unticked = add_worktree(&work, &parent, "unticked");
     fs::write(unticked.join("mine"), "keep").unwrap();
+    git(&work, &["config", "status.showUntrackedFiles", "no"]);
     commit_in(&work, "advance", "advance the anchor");
 
     let mut session = PtySession::spawn(perch_pty_command(&work, &["wt", "prune"]));
@@ -2977,6 +2990,7 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     git(&published, &["push", "-u", "origin", "published"]);
     commit_in(&gone, "unique", "local work since the prompt");
     commit_in(&moved, "outside", "detached work since the prompt");
+    fs::write(changed.join("mine"), "after the prompt").unwrap();
     fs::write(feature.join("new"), "after the prompt").unwrap();
     session.send(b"\r");
     let raw = session.finish();
@@ -2985,6 +2999,7 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     assert!(!safe.exists() && feature.join("new").exists(), "{text}");
     assert!(moved.join("outside").exists(), "{text}");
     assert!(gone.join("unique").exists(), "{text}");
+    assert!(changed.join("mine").exists(), "{text}");
     assert!(published.exists() && !ticked.exists(), "{text}");
     assert!(unticked.join("mine").exists(), "{text}");
 }
@@ -3058,7 +3073,7 @@ fn wt_prune_keeps_a_topic_when_origin_is_a_different_server_in_its_worktree() {
 }
 
 #[test]
-fn wt_prune_keeps_a_published_topic_when_its_remote_was_not_refreshed() {
+fn wt_prune_requires_a_successful_fetch_covering_the_upstream_to_treat_it_as_gone() {
     let (_bare, parent, work) = setup_with_parent();
     add_bare_remote(parent.path(), &work, "fork");
     let path = add_worktree(&work, &parent, "topic");
@@ -3082,7 +3097,17 @@ fn wt_prune_keeps_a_published_topic_when_its_remote_was_not_refreshed() {
         stderr_str(&excluded)
     );
     git(&work, &["config", "--unset", "remote.fork.fetch", "^\\^"]);
-    git(&work, &["remote", "set-url", "fork", "./unreachable"]);
+    git(&work, &["push", "fork", "HEAD:refs/tags/release"]);
+    git(&parent.path().join("fork.git"), &["branch", "-D", "topic"]);
+    commit_in(&work, "advance", "diverge from the remote tag");
+    git(&work, &["tag", "release"]);
+    git(&work, &["config", "remote.fork.tagOpt", "--tags"]);
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        preview.status.success() && text.contains("Would keep") && text.contains("fetch failed"),
+        "{text}"
+    );
     let output = perch_args(&work, &["wt", "prune", "--force"]);
     assert!(
         output.status.success() && path.exists(),

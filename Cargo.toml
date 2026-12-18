@@ -21,6 +21,7 @@ console = "0.16"
 crossterm = "0.29"
 ctrlc = "3"
 indicatif = "0.18"
+tempfile = "3"
 thiserror = "2"
 
 # std has no `setsid` and no process-group `kill`; the detached reclamation
@@ -30,7 +31,6 @@ libc = "0.2"
 
 [dev-dependencies]
 portable-pty = "0.9"
-tempfile = "3"
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }

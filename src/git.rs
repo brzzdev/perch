@@ -348,6 +348,75 @@ fn ref_present(refname: &str) -> AppResult<bool> {
     }
 }
 
+/// A dry run needs the fetched refs and equivalence probes without writing either to the repository.
+pub(crate) fn preview_repository(main: &Path) -> AppResult<tempfile::TempDir> {
+    let preview = tempfile::tempdir()?;
+    let dir = Some(preview.path());
+    let format = run(&["rev-parse", "--show-object-format"])?;
+    run_in(
+        dir,
+        &[
+            "init",
+            "--quiet",
+            "--template=",
+            &format!("--object-format={}", format.trim()),
+        ],
+    )?;
+    let git_dir = preview.path().join(".git");
+    let common = common_dir()?;
+    std::fs::write(
+        git_dir.join("objects/info/alternates"),
+        format!("{}\n", common.join("objects").display()),
+    )?;
+    let refs = run(&[
+        "for-each-ref",
+        "--format=update %(refname) %(objectname)",
+        "refs/heads",
+        "refs/remotes",
+    ])?;
+    run_in(dir, &["config", "core.hooksPath", "/dev/null"])?;
+    run_with_stdin(dir, &["update-ref", "--stdin"], refs.as_bytes())?;
+    let head = rev_parse(Some(main), "HEAD")?;
+    run_in(dir, &["update-ref", "--no-deref", "HEAD", &head])?;
+    run_in(
+        dir,
+        &[
+            "config",
+            "include.path",
+            path_to_str(&common.join("config"))?,
+        ],
+    )?;
+    Ok(preview)
+}
+
+pub(crate) fn preview_fetch(dir: &Path, remote: &str) -> FetchOutcome {
+    // Keep the original working directory for relative remote URLs.
+    let mut command = git_cmd(None);
+    for name in REPOSITORY_VARIABLES {
+        command.env_remove(name);
+    }
+    let result = command
+        .arg("--git-dir")
+        .arg(dir.join(".git"))
+        .args([
+            "-c",
+            "core.hooksPath=/dev/null",
+            "fetch",
+            "--quiet",
+            "--prune",
+            "--no-recurse-submodules",
+            remote,
+        ])
+        .output();
+    match result {
+        Ok(output) if output.status.success() => FetchOutcome::Ok,
+        Ok(output) => {
+            FetchOutcome::Failed(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        }
+        Err(error) => FetchOutcome::Failed(error.to_string()),
+    }
+}
+
 /// Fetches `remote`, once more where the first attempt lost a ref lock to a
 /// concurrent fetch of the same remote.
 #[must_use]
@@ -912,13 +981,16 @@ impl BranchRef<'_> {
 
 /// Every local branch's ref state. Refs are shared across worktrees, so this is
 /// independent of which one the caller is standing in.
-fn read_branch_refs() -> AppResult<String> {
-    run(&[
-        "for-each-ref",
-        "--format=%(refname:short)%09%(objectname)%09%(upstream:remoteref)%09\
+fn read_branch_refs(dir: Option<&Path>) -> AppResult<String> {
+    run_in(
+        dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)%09%(objectname)%09%(upstream:remoteref)%09\
          %(upstream:track,nobracket)",
-        "refs/heads/",
-    ])
+            "refs/heads/",
+        ],
+    )
 }
 
 fn branch_refs(refs_output: &str) -> HashMap<&str, BranchRef<'_>> {
@@ -950,11 +1022,21 @@ fn branch_refs(refs_output: &str) -> HashMap<&str, BranchRef<'_>> {
 /// where there is no local copy. When neither resolves there is nothing to
 /// judge "merged" against, and callers stand the merged rule down rather than
 /// falling back to `HEAD`.
-fn merged_anchor(remote: &str) -> Option<(String, String)> {
+fn merged_anchor(dir: Option<&Path>, remote: &str) -> Option<(String, String)> {
     let (default, refs) = anchor_refs(remote)?;
     refs.into_iter()
-        .find(|anchor_ref| rev_parse(None, anchor_ref).is_ok())
+        .find(|anchor_ref| rev_parse(dir, anchor_ref).is_ok())
         .map(|anchor_ref| (anchor_ref, default))
+}
+
+pub(crate) fn anchor_reaches_head(dir: Option<&Path>, remote: &str, path: &Path) -> bool {
+    let Some((anchor, _)) = merged_anchor(dir, remote) else {
+        return false;
+    };
+    let Some(head) = resolve(Some(path), "HEAD") else {
+        return false;
+    };
+    run_in(dir, &["merge-base", "--is-ancestor", &head, &anchor]).is_ok()
 }
 
 /// The default branch, with its local ref and then its remote counterpart.
@@ -1065,26 +1147,33 @@ fn stale_from(
 /// [ADR 0002](../docs/adr/0002-staleness-is-anchored-to-the-default-branch.md)
 /// records why that is accepted rather than guessed at.
 pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
+    stale_branches_in(None, remote)
+}
+
+pub(crate) fn stale_branches_in(dir: Option<&Path>, remote: &str) -> AppResult<Vec<StaleBranch>> {
     let current = current_branch(None)?;
     let keep = kept_branches(remote);
 
-    let refs_output = read_branch_refs()?;
+    let refs_output = read_branch_refs(dir)?;
     let config_output = read_upstream_config().unwrap_or_default();
     let refs = branch_refs(&refs_output);
     let unfetched: HashSet<&str> = unfetched_upstreams(&refs, &config_output)
         .into_keys()
         .collect();
 
-    let resolved = merged_anchor(remote);
+    let resolved = merged_anchor(dir, remote);
     let (merged, anchor_tip) = match &resolved {
         Some((anchor_ref, _)) => (
-            run(&[
-                "branch",
-                "--format=%(refname:short)",
-                "--merged",
-                anchor_ref,
-            ])?,
-            rev_parse(None, anchor_ref)?,
+            run_in(
+                dir,
+                &[
+                    "branch",
+                    "--format=%(refname:short)",
+                    "--merged",
+                    anchor_ref,
+                ],
+            )?,
+            rev_parse(dir, anchor_ref)?,
         ),
         None => (String::new(), String::new()),
     };
@@ -1132,11 +1221,7 @@ pub(crate) fn default_branch(remote: &str) -> Option<String> {
     output.trim().strip_prefix(&prefix).map(str::to_string)
 }
 
-/// Branches held back from the cleanup sweep: `perch.keep` entries, plus the
-/// remote's default branch. Private, and read by [`stale_branches`] alone —
-/// keeping is about the sweep and nothing else, so nothing that draws a picker
-/// or removes a named branch may consult it. See ADR 0011.
-fn kept_branches(remote: &str) -> HashSet<String> {
+pub(crate) fn kept_branches(remote: &str) -> HashSet<String> {
     let mut kept: HashSet<String> = config_values("perch.keep").into_iter().collect();
     if let Some(default) = default_branch(remote) {
         kept.insert(default);
@@ -1150,6 +1235,7 @@ pub struct Worktree {
     pub path: PathBuf,
     pub branch: Option<String>,
     pub is_main: bool,
+    pub locked: bool,
     /// Registered but its directory is gone (`git worktree prune` clears it).
     /// Such an entry still blocks checkout/add of its branch, but cannot be
     /// entered.
@@ -1166,24 +1252,27 @@ pub fn worktree_list() -> AppResult<Vec<Worktree>> {
 /// matters where the cwd may have just been removed, or may belong to another
 /// repository entirely.
 pub fn worktree_list_in(dir: Option<&Path>) -> AppResult<Vec<Worktree>> {
-    let output = run_in(dir, &["worktree", "list", "--porcelain"])?;
+    let output = run_in(dir, &["worktree", "list", "--porcelain", "-z"])?;
     let mut worktrees: Vec<Worktree> = Vec::new();
     // Each porcelain record starts with a `worktree <path>` line; the attributes
     // that follow apply to it until the next such line. Build the record in place
     // and push it when the next one begins (or the output ends).
     let mut current: Option<Worktree> = None;
 
-    for line in output.lines() {
+    for line in output.split('\0') {
         if let Some(p) = line.strip_prefix("worktree ") {
             worktrees.extend(current.take());
             current = Some(Worktree {
                 path: PathBuf::from(p),
                 branch: None,
                 is_main: worktrees.is_empty(),
+                locked: false,
                 prunable: false,
             });
         } else if let Some(wt) = current.as_mut() {
-            if let Some(b) = line.strip_prefix("branch refs/heads/") {
+            if line == "locked" || line.starts_with("locked ") {
+                wt.locked = true;
+            } else if let Some(b) = line.strip_prefix("branch refs/heads/") {
                 wt.branch = Some(b.to_string());
             } else if line == "prunable" || line.starts_with("prunable ") {
                 wt.prunable = true;
@@ -1207,6 +1296,7 @@ pub fn worktree_dirty(path: &Path) -> bool {
 #[must_use]
 pub fn worktree_dirtiness(path: &Path) -> Option<bool> {
     git_cmd(Some(path))
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .args(["status", "--porcelain"])
         .output()
         .ok()
@@ -1414,7 +1504,7 @@ fn unfetched_upstreams<'a>(
 /// to give.
 pub fn unmerged_branches(dir: Option<&Path>) -> AppResult<Refusals> {
     let merged_output = run_in(dir, &["branch", "--format=%(refname:short)", "--merged"])?;
-    let refs_output = read_branch_refs()?;
+    let refs_output = read_branch_refs(dir)?;
     let config_output = read_upstream_config().unwrap_or_default();
     let refs = branch_refs(&refs_output);
     let unfetched = unfetched_upstreams(&refs, &config_output);
@@ -2073,12 +2163,8 @@ pub fn worktree_remove(path: &Path, forcing: Forcing) -> AppResult<WorktreeRemov
         return Ok(WorktreeRemoveOutcome::Removed);
     }
 
-    // The directory is already gone (deleted by hand): `git worktree remove` may
-    // balk, but `prune` clears the dead registration. Only claim success if the
-    // entry is actually gone afterwards — a locked worktree survives prune, and
-    // reporting a phantom removal would then delete a branch still held by it.
+    // A repository-wide prune would also clear registrations the user kept.
     if !path.exists() {
-        let _ = worktree_prune();
         let still_registered = worktree_list()?.iter().any(|w| w.path == path);
         if !still_registered {
             return Ok(WorktreeRemoveOutcome::Removed);

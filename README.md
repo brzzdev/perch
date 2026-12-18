@@ -190,6 +190,10 @@ perch wt new 545 renovate/realm-swiftlint-0.x
 # List all worktrees
 perch wt ls
 
+# Sweep stale worktrees without switching
+perch wt prune --dry-run
+perch wt prune
+
 # Remove one or more worktrees, deleting the branch along with them
 perch wt rm           # multi-select picker
 perch wt rm feature   # specific
@@ -199,9 +203,15 @@ perch wt rm . --force # …without being asked about uncommitted work
 
 Worktrees land at `../worktrees/<repo>/<branch>` relative to the main checkout. Branch names with slashes (`feature/foo`) preserve their structure as subdirectories. Pass a separate worktree directory name to use one directory below the repository's worktree root instead, such as `../worktrees/<repo>/545`. The name cannot be `.`, `..`, or contain a path separator. A branch whose path would leave the worktree root, through an absolute path, an empty, `.`, or `..` component, or a symlink inside the root, is refused before perch touches the filesystem. If the branch already has a registered worktree, Perch uses its actual path and ignores the requested name.
 
-If the worktree directory name collides with `ls`, `new`, `rm`, `list`, or `remove`, put `--` before it: `perch wt -- rm feature`.
+If the worktree directory name collides with `list`, `ls`, `new`, `prune`, `remove`, or `rm`, put `--` before it: `perch wt -- rm feature`.
 
 `--no-switch` suppresses the directory handoff to the shell wrapper. Creation, fetching, hooks, and stale-branch cleanup still run as usual.
+
+Run `perch wt prune --dry-run` to see which worktrees would go and which need a decision. The preview fetches into a temporary repository, leaving your refs alone.
+
+`perch wt prune` fetches and applies the [stale branch rules](#cleaning-up-stale-branches) to linked worktrees. It also clears missing registrations and removes detached worktrees whose commits the default branch already reaches. A detached worktree with commits outside that history is listed with `↑` and stays. The main checkout, the shell's worktree, the worktree selected by `-C`, and branches in `perch.keep` always stay.
+
+Safe worktrees go with their branches automatically. Tick any risky rows you also want removed. Outside a terminal, Perch lists those rows with their markers and leaves them alone. `--force` includes them without asking. Pruning never switches directories.
 
 `wt rm .` removes the worktree you're in and `cd`s you back to the main checkout. If your cwd is the main checkout there's nothing for `.` to name, and it says so.
 

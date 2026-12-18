@@ -48,6 +48,7 @@ _perch() {
   worktree_subs=(
     'ls:List worktrees'
     'new:Create or find a worktree, never switching to it'
+    'prune:Sweep stale worktrees'
     'rm:Remove worktree (also deletes branch)'
   )
   worktree_options=(
@@ -111,6 +112,15 @@ _perch() {
     return
   fi
 
+  if (( pos >= 4 )) && [[ "$cmdline[2]" == wt && "$cmdline[3]" == prune ]]; then
+    local -a prune_options=(
+      '--dry-run:Preview removals'
+      '--force:Remove risky worktrees without asking'
+    )
+    _describe -t options 'option' prune_options
+    return
+  fi
+
   # `wt rm` accepts one target. `--` closes option parsing, so the following
   # word counts as the target even when it begins with `-`.
   # This arm wants worktrees rather than branches, so it comes first.
@@ -140,7 +150,7 @@ _perch() {
         reads_options=0
       elif (( reads_options )) && [[ "$word" == --no-switch ]]; then
         has_no_switch=1
-      elif (( reads_options && positionals == 0 )) && [[ "$word" == (ls|new|rm|list|remove) ]]; then
+      elif (( reads_options && positionals == 0 )) && [[ "$word" == (list|ls|new|prune|remove|rm) ]]; then
         return
       else
         (( positionals += 1 ))

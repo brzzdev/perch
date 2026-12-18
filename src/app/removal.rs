@@ -124,6 +124,7 @@ impl BranchRequest {
 }
 
 pub(crate) struct WorktreeRequest {
+    preview: Option<PathBuf>,
     worktrees: Vec<git::Worktree>,
     /// The directory perch runs in, which `.` names.
     cwd: Option<PathBuf>,
@@ -143,10 +144,18 @@ impl WorktreeRequest {
     ) -> Self {
         Self {
             worktrees,
+            preview: None,
             shell_directory: cwd.clone(),
             cwd,
             target: target.map(str::to_string),
             forcing,
+        }
+    }
+
+    pub(crate) fn with_preview(self, dir: Option<&Path>) -> Self {
+        Self {
+            preview: dir.map(Path::to_path_buf),
+            ..self
         }
     }
 
@@ -316,6 +325,18 @@ impl Assessment {
 
     pub(crate) fn offer(&self, id: LocalId) -> &Offer {
         &self.offers[id.0]
+    }
+
+    pub(crate) fn worktree_label(&self, offer: &Offer) -> String {
+        match &self.locals[offer.id.0].target {
+            OwnedTarget::Held { path, .. } => format!("{}  {}", offer.label, display_path(path)),
+            _ => offer.label.clone(),
+        }
+    }
+
+    pub(crate) fn risky(&self, id: LocalId) -> bool {
+        let risk = self.locals[id.0].risk;
+        risk.dirty || risk.submodules || risk.unmerged.is_some()
     }
 
     pub(crate) fn legend(&self) -> Option<&str> {
@@ -707,6 +728,40 @@ impl Pending {
                 UpstreamPreparation::None => {}
                 UpstreamPreparation::Notice(notice) => self.notices.push(notice),
             }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_prune(self, remote: &str) -> AppResult<()> {
+        for local in self.locals {
+            let Some(path) = local.target.path() else {
+                continue;
+            };
+            let worktrees = git::worktree_list()?;
+            let unchanged = worktrees.iter().any(|wt| {
+                wt.path == path
+                    && !wt.is_main
+                    && !wt.locked
+                    && wt.branch.as_deref() == local.target.name()
+                    && match &wt.branch {
+                        Some(name) => !git::kept_branches(remote).contains(name),
+                        None => wt.prunable || git::anchor_reaches_head(None, remote, path),
+                    }
+            });
+            if !unchanged || contains_worktree(&worktrees, path) {
+                eprintln!("Kept {} (worktree changed)", display_path(path));
+                continue;
+            }
+            let pending = Self {
+                kind: self.kind,
+                locals: vec![local],
+                main: self.main.clone(),
+                upstream_offers: Vec::new(),
+                notices: Vec::new(),
+            };
+            pending
+                .finish(UpstreamChoice::keep(), StderrReporter)
+                .map_err(FinishFailure::into_error)?;
         }
         Ok(())
     }
@@ -1298,7 +1353,7 @@ fn build_worktree_assessment(
                     == Some(LocalId(index)))
     };
     let judgement = BranchJudgement::read(
-        Some(&main),
+        Some(request.preview.as_deref().unwrap_or(&main)),
         &remote,
         ServerProof::for_target(request.target.as_deref()),
         removable
@@ -1366,7 +1421,13 @@ fn build_worktree_assessment(
     })
 }
 
-fn contains_dir(worktree: &git::Worktree, dir: Option<&Path>) -> bool {
+pub(super) fn contains_worktree(worktrees: &[git::Worktree], path: &Path) -> bool {
+    worktrees
+        .iter()
+        .any(|other| other.path != path && other.path.starts_with(path))
+}
+
+pub(super) fn contains_dir(worktree: &git::Worktree, dir: Option<&Path>) -> bool {
     let path = worktree
         .path
         .canonicalize()
@@ -1914,6 +1975,7 @@ mod tests {
             path: PathBuf::from(path),
             branch: Some(branch.to_string()),
             is_main: false,
+            locked: false,
             prunable: false,
         }
     }
@@ -1925,6 +1987,7 @@ mod tests {
                 path: PathBuf::from("/tmp/main"),
                 branch: Some("main".to_string()),
                 is_main: true,
+                locked: false,
                 prunable: false,
             },
         );
@@ -2233,6 +2296,7 @@ mod tests {
                 path: path.clone(),
                 branch: None,
                 is_main: false,
+                locked: false,
                 prunable: false,
             }],
             None,

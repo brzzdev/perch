@@ -92,10 +92,10 @@ function __perch_rm_wants_target
     return 0
 end
 
-function __perch_in_br_rm
+function __perch_in_subverb
     set -l tokens (__perch_tokens)
     test (count $tokens) -ge 3; or return 1
-    test "$tokens[2]" = br; and test "$tokens[3]" = rm
+    test "$tokens[2]" = "$argv[1]"; and test "$tokens[3]" = "$argv[2]"
 end
 
 # True while the command is in `wt`'s option-parsing region. Unlike
@@ -120,7 +120,7 @@ function __perch_wt_accepts_no_switch
         test "$token" = --; and return 1
         test "$token" = --no-switch; and return 1
         string match --quiet -- '-*' "$token"; and continue
-        contains -- "$token" ls new rm list remove; and return 1
+        contains -- "$token" list ls new prune remove rm; and return 1
     end
     return 0
 end
@@ -146,7 +146,7 @@ function __perch_wt_wants_branch
                 set reads_options 0
             else if test $reads_options -eq 1; and test "$token" = --no-switch
                 continue
-            else if test $reads_options -eq 1; and test $positionals -eq 0; and contains -- "$token" ls new rm list remove
+            else if test $reads_options -eq 1; and test $positionals -eq 0; and contains -- "$token" list ls new prune remove rm
                 return 1
             else
                 set positionals (math $positionals + 1)
@@ -197,9 +197,12 @@ complete -c perch -f -n '__perch_seen_subcommand_from shell; and __perch_is_nth_
 # looks past a `--`, so without the guard `perch wt -- ` would offer the subverbs
 # on top of the branches the rule above already gave it — and `--` is precisely
 # how you say you meant the branch.
-complete -c perch -f -n '__perch_seen_subcommand_from wt; and __perch_is_nth_token 2; and not __perch_after_double_dash' -a 'ls new rm'
+complete -c perch -f -n '__perch_seen_subcommand_from wt; and __perch_is_nth_token 2; and not __perch_after_double_dash' -a 'ls new prune rm'
 complete -c perch -f -n '__perch_wt_wants_branch' -a '(__perch_wt_branch_offers)'
 complete -c perch -f -l no-switch -d 'Create or find the worktree without switching to it' -n '__perch_wt_accepts_no_switch'
+
+complete -c perch -f -n '__perch_in_subverb wt prune' -l dry-run -d 'Preview removals'
+complete -c perch -f -n '__perch_in_subverb wt prune' -l force -d 'Remove risky worktrees without asking'
 
 # After `wt rm`: the worktrees, until one has been taken.
 complete -c perch -f -n '__perch_rm_wants_target wt' -a '(__perch_offers wt rm)'
@@ -207,8 +210,8 @@ complete -c perch -f -n '__perch_rm_wants_target wt' -a '(__perch_offers wt rm)'
 # After `br rm`: local branches until a target has been taken; flags remain
 # valid on either side of it.
 complete -c perch -f -n '__perch_rm_wants_target br' -a '(__perch_offers br rm)'
-complete -c perch -f -n '__perch_in_br_rm' -l upstream -d 'Also remove explicitly configured same-named upstreams'
-complete -c perch -f -n '__perch_in_br_rm' -l force -d 'Skip destructive confirmations'
+complete -c perch -f -n '__perch_in_subverb br rm' -l upstream -d 'Also remove explicitly configured same-named upstreams'
+complete -c perch -f -n '__perch_in_subverb br rm' -l force -d 'Skip destructive confirmations'
 
 # `br` and `wt` are the shell wrapper's shorthand for `perch br` and `perch wt`.
 # `--wraps` takes a command prefix, so every rule above applies to them at the

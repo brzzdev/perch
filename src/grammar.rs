@@ -56,9 +56,16 @@ pub(crate) enum Invocation {
     InstallShell,
     ListWorktrees,
     Navigate(Navigation),
+    PruneWorktrees(PruneOptions),
     RemoveBranches(BranchRemoval),
     RemoveWorktrees(WorktreeRemoval),
     Version,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PruneOptions {
+    pub(crate) dry_run: bool,
+    pub(crate) force: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -349,6 +356,7 @@ enum WorktreeSubverb {
     List,
     Ls,
     New,
+    Prune,
     Remove,
     Rm,
 }
@@ -515,6 +523,7 @@ fn parse_worktree(args: &[String], options: &mut RunOptions) -> Result<Invocatio
             WorktreeSubverb::List => Err(GrammarError::retired("list", "ls")),
             WorktreeSubverb::Ls => Ok(Invocation::ListWorktrees),
             WorktreeSubverb::New => parse_worktree_creation(rest, options),
+            WorktreeSubverb::Prune => parse_worktree_prune(rest),
             WorktreeSubverb::Remove => Err(GrammarError::retired("remove", "rm")),
             WorktreeSubverb::Rm => parse_worktree_removal(rest),
         };
@@ -634,6 +643,23 @@ fn parse_worktree_creation(
     ))
 }
 
+fn parse_worktree_prune(args: &[String]) -> Result<Invocation, GrammarError> {
+    let mut options = PruneOptions::default();
+    for arg in args {
+        match arg.as_str() {
+            "--dry-run" if !options.dry_run => options.dry_run = true,
+            "--force" | "-f" if !options.force => options.force = true,
+            "--help" | "-h" => return Ok(Invocation::Help(HelpPage::Worktree)),
+            _ => {
+                return Err(GrammarError::worktree_navigation(format!(
+                    "unexpected argument '{arg}' after 'prune'"
+                )));
+            }
+        }
+    }
+    Ok(Invocation::PruneWorktrees(options))
+}
+
 fn parse_worktree_removal(args: &[String]) -> Result<Invocation, GrammarError> {
     for arg in args {
         if arg.as_str() == "--" {
@@ -751,6 +777,7 @@ fn parse_worktree_subverb(word: &str) -> Option<WorktreeSubverb> {
         "list" => Some(WorktreeSubverb::List),
         "ls" => Some(WorktreeSubverb::Ls),
         "new" => Some(WorktreeSubverb::New),
+        "prune" => Some(WorktreeSubverb::Prune),
         "remove" => Some(WorktreeSubverb::Remove),
         "rm" => Some(WorktreeSubverb::Rm),
         _ => None,
@@ -773,6 +800,8 @@ const MAIN_HELP: &str = concat!(
     "       perch wt ls            List worktrees\n",
     "       perch wt new [<name>] <branch>|pr:<n>|mr:<n>\n",
     "                                  Create or find a worktree, never switching to it\n",
+    "       perch wt prune [--dry-run] [--force]\n",
+    "                                  Sweep stale worktrees without switching\n",
     "       perch wt rm [<branch>|.]\n",
     "       perch shell install    Add the shell integration to your rc file\n",
     "\n",
@@ -816,13 +845,16 @@ const WORKTREE_HELP: &str = concat!(
     "       perch wt new [-C <path>]... [--hook-env <PERCH_KEY=VALUE>]...\n",
     "                    [--] [<worktree-directory-name>] <branch>|pr:<n>|mr:<n>\n",
     "                                  Create or find a worktree, never switching to it\n",
+    "       perch wt prune [--dry-run] [--force]\n",
+    "                                  Sweep stale worktrees without switching\n",
     "       perch wt rm [<branch>] Remove a worktree (deletes branch if merged)\n",
     "       perch wt rm .          Remove the worktree you're in\n",
-    "       perch wt -- <branch>   Worktree a branch named ls/new/rm/list/remove\n",
+    "       perch wt -- <branch>   Worktree a branch named list/ls/new/prune/remove/rm\n",
     "       perch wt -- <worktree-directory-name> <branch>\n",
     "                                  Escape a colliding worktree directory name\n",
     "\n",
     "Options:\n",
+    "      --dry-run    Preview the prune without removing anything\n",
     "      --no-switch  Create or find the worktree without switching to it\n",
     "  -f, --force      Skip the confirmation for uncommitted or unmerged work\n",
 );
@@ -1232,18 +1264,18 @@ mod tests {
     /// more, and `--` reaches every name some position would eat.
     #[test]
     fn completion_filters_only_words_eaten_at_its_position() {
-        const EVERY_CANDIDATE: &str = "br\nlist\nls\nnew\nremove\nrm\nshell\ntopic\nwt\n";
+        const EVERY_CANDIDATE: &str = "br\nlist\nls\nnew\nprune\nremove\nrm\nshell\ntopic\nwt\n";
         let candidates = [
-            "br", "list", "ls", "new", "remove", "rm", "shell", "topic", "wt",
+            "br", "list", "ls", "new", "prune", "remove", "rm", "shell", "topic", "wt",
         ];
         for (words, offered) in [
             (
                 ["--complete"].as_slice(),
-                "list\nls\nnew\nremove\nrm\ntopic\n",
+                "list\nls\nnew\nprune\nremove\nrm\ntopic\n",
             ),
             (
                 ["br", "--complete"].as_slice(),
-                "br\nlist\nls\nnew\nremove\nshell\ntopic\nwt\n",
+                "br\nlist\nls\nnew\nprune\nremove\nshell\ntopic\nwt\n",
             ),
             (["br", "rm", "--complete"].as_slice(), EVERY_CANDIDATE),
             (["wt", "--complete"].as_slice(), "br\nshell\ntopic\nwt\n"),

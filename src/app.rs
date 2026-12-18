@@ -101,6 +101,7 @@ pub(crate) fn run_invocation(
             target.as_deref(),
             shell_handoff,
         ),
+        Invocation::PruneWorktrees(options) => wt::run_prune(options, shell_directory.as_deref()),
         Invocation::RemoveBranches(removal) => br::run_rm(&removal),
         Invocation::ListWorktrees => wt::run_ls(),
         Invocation::RemoveWorktrees(removal) => wt::run_rm(&removal, shell_directory),

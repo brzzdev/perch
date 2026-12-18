@@ -95,9 +95,8 @@ pub(super) struct Staged {
     pub(super) _lock: Option<File>,
 }
 
-/// Start a worker for every durable record left by an earlier Removal. Starting
-/// workers is best-effort and never waits for a lock or for file reclamation.
-pub(super) fn retry() {
+/// Retries never wait for a lock or for file reclamation.
+pub(super) fn retry(protected: &[&Path]) {
     let Ok(config) = repository_config() else {
         return;
     };
@@ -105,6 +104,13 @@ pub(super) fn retry() {
         return;
     };
     for record in records {
+        // The worker removes both the trash and any parents it leaves empty.
+        if protected
+            .iter()
+            .any(|dir| dir.starts_with(&record.trash) || record.trash.starts_with(dir))
+        {
+            continue;
+        }
         let _ = spawn_worker(&record);
     }
 }

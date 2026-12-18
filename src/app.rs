@@ -86,7 +86,7 @@ pub(crate) fn run_invocation(
             | Invocation::ListWorktrees
             | Invocation::RemoveWorktrees(_)
     ) {
-        reclamation::retry();
+        reclamation::retry(&[]);
     }
 
     match invocation {

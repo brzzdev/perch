@@ -486,6 +486,9 @@ fn prune_fetch(
     config: &[String],
 ) -> FetchOutcome {
     // A pruning fetch can delete local branches before we check perch.keep.
+    if config.is_empty() {
+        return FetchOutcome::Failed("could not verify fetch refspecs".into());
+    }
     let key = format!("remote.{remote}.fetch");
     for entry in config.iter().filter(|entry| config_key(entry) == key) {
         let Some((_, dest)) = config_value(entry).and_then(|spec| spec.split_once(':')) else {

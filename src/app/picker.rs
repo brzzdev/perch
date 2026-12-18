@@ -895,7 +895,7 @@ pub(crate) fn multi_select(
                 line
             }
         };
-        // Fit whole paths around the cursor, including wrapped lines.
+        // Reserve the trailing newline so clear_last_lines can still reach the prompt.
         let mut space = height.saturating_sub(rows + 1);
         let mut start = cursor;
         for i in (0..items.len().min(cursor + 1)).rev() {

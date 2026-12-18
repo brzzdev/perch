@@ -225,6 +225,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         let worktrees = git::worktree_list()?;
         Some(git::preview_repository(&main_of(&worktrees)?.path)?)
     } else {
+        super::reclamation::retry(&[&shell, &cwd]);
         None
     };
     let dir = preview.as_ref().map(git::Preview::path);

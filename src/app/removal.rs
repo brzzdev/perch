@@ -1474,11 +1474,14 @@ fn build_worktree_assessment(
 }
 
 pub(super) fn contains_dir(worktree: &git::Worktree, dir: Option<&Path>) -> bool {
+    let Some(dir) = dir else {
+        return false;
+    };
     let path = worktree
         .path
         .canonicalize()
         .unwrap_or_else(|_| worktree.path.clone());
-    dir.is_some_and(|dir| dir.starts_with(path))
+    dir.starts_with(path)
 }
 
 /// A worktree picker row's name: its branch, or its path where it is detached.

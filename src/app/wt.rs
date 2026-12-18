@@ -257,9 +257,11 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
             if wt.prunable {
                 missing.insert(wt.path.clone(), admin.clone());
             }
-            prune
-                .registrations
-                .insert(wt.path.clone(), git::Directory::open(admin)?);
+            if !options.dry_run {
+                prune
+                    .registrations
+                    .insert(wt.path.clone(), git::Directory::open(admin)?);
+            }
             candidates.push(wt.clone());
         } else if !qualifies && wt.branch.is_none() {
             let action = if options.dry_run { WOULD_KEEP } else { "Kept" };

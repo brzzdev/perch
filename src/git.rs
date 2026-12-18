@@ -437,6 +437,16 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
         }
     }
     run_with_stdin(dir, &["update-ref", "--stdin"], updates.as_bytes())?;
+    // for-each-ref omits dangling remote HEADs that still name a local anchor.
+    for remote in run(&["remote"])?.lines() {
+        let name = remote_ref(remote, "HEAD");
+        let prefix = format!("{name} ");
+        if !refs.lines().any(|line| line.starts_with(&prefix))
+            && let Ok(target) = run(&["symbolic-ref", &name])
+        {
+            run_in(dir, &["symbolic-ref", &name, target.trim()])?;
+        }
+    }
     if let Some(head) = resolve(Some(main), "HEAD") {
         run_in(dir, &["update-ref", "--no-deref", "HEAD", &head])?;
     } else if let Ok(unborn) = run_in(Some(main), &["symbolic-ref", "HEAD"]) {
@@ -1609,7 +1619,7 @@ impl Worktree {
             .canonicalize()
             .ok()?;
         (admin.parent()? == registrations
-            && registered_path(&admin)?.canonicalize().ok()? == gitfile.canonicalize().ok()?)
+            && registered_path(&admin)? == gitfile.canonicalize().ok()?)
         .then_some(admin)
     }
 }
@@ -1623,7 +1633,8 @@ pub(crate) fn registered_path(admin: &Path) -> Option<PathBuf> {
         base = base.parent()?;
         relative = rest;
     }
-    Some(base.join(relative))
+    let path = base.join(relative);
+    Some(path.canonicalize().unwrap_or(path))
 }
 
 /// Lists all worktrees for the current repo. Per `git worktree list

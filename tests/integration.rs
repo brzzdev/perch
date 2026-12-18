@@ -2878,11 +2878,16 @@ fn wt_prune_keeps_detached_work_outside_the_anchor_and_protects_the_shell() {
     let orphan = add_worktree_detached(&work, parent.path(), "orphan");
     commit_in(&orphan, "only", "no other ref");
     fs::remove_dir_all(orphan).unwrap();
+    git(&work, &["branch", "-dr", "origin/main"]);
+    git(&work, &["remote", "set-url", "origin", "./offline"]);
 
     let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
     let text = stderr_str(&preview);
     assert!(
         preview.status.success()
+            && text
+                .lines()
+                .any(|line| line.contains("Would remove") && line.contains("clean"))
             && text
                 .lines()
                 .any(|line| line.contains("unique") && line.contains('↑')),

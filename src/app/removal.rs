@@ -877,19 +877,10 @@ impl Pending {
                     continue;
                 }
             };
-            for line in reporting::removal_outcome(&report) {
-                reporter.emit(line);
+            report.emit(self.main.as_deref(), reporter);
+            if let Some(error) = report.branch_error {
+                return Err(FinishFailure::new(error, outcome.handoff));
             }
-            if report.worktree_removed()
-                && let (Some(path), Some(main)) = (local.target.path(), self.main.as_deref())
-            {
-                reporter.removed(RemovedHook {
-                    path,
-                    branch: local.target.name(),
-                    main,
-                });
-            }
-
             let local_deleted = report.branch_removed();
             let selected_upstream = local
                 .upstream
@@ -1630,9 +1621,25 @@ struct Report<'a> {
     target: Target<'a>,
     worktree: Option<git::WorktreeRemoveOutcome>,
     branch: Option<git::BranchDeleteOutcome>,
+    branch_error: Option<Error>,
 }
 
 impl Report<'_> {
+    fn emit(&self, main: Option<&Path>, reporter: &mut impl Reporter) {
+        for line in reporting::removal_outcome(self) {
+            reporter.emit(line);
+        }
+        if self.worktree_removed()
+            && let (Some(path), Some(main)) = (self.target.path(), main)
+        {
+            reporter.removed(RemovedHook {
+                path,
+                branch: self.target.branch(),
+                main,
+            });
+        }
+    }
+
     /// Whether the worktree itself went. False covers both a target that never
     /// had one and one git refused to remove — in either case there is no
     /// directory to report gone.
@@ -1806,17 +1813,25 @@ fn remove<'a>(
         target,
         worktree: None,
         branch: None,
+        branch_error: None,
     };
 
     if let Some(path) = target.path() {
         let worktree = match reclamation {
-            Reclamation::Synchronous => {
+            Reclamation::Background => remove_worktree_in_background(path, license, steps)?,
+            Reclamation::Synchronous | Reclamation::Prune(_) => {
                 let state = steps.worktree_state(path);
-                steps.remove_worktree(path, worktree_forcing(state, license.worktree))?
-            }
-            Reclamation::Background => remove_worktree_in_background(path, license, None, steps)?,
-            Reclamation::Prune(expected) => {
-                remove_worktree_in_background(path, license, Some(&expected), steps)?
+                if let Reclamation::Prune(expected) = reclamation
+                    && !git::worktree_list()?.iter().any(|wt| {
+                        wt.same_checkout(&expected)
+                            && !wt.locked
+                            && wt.prunable == expected.prunable
+                    })
+                {
+                    git::WorktreeRemoveOutcome::Failed("worktree changed".into())
+                } else {
+                    steps.remove_worktree(path, worktree_forcing(state, license.worktree))?
+                }
             }
         };
         report.worktree = Some(worktree);
@@ -1843,16 +1858,21 @@ fn remove<'a>(
             BranchLicense::Proven(proof)
                 if steps.proof_ref_tip(&proof.against).as_ref() == Some(&proof.against_tip) =>
             {
-                match steps.delete_branch_at(branch, &proof.tip)? {
-                    Some(outcome) => Ok(outcome),
-                    None => steps.delete_branch(branch, Forcing::Unforced),
+                match steps.delete_branch_at(branch, &proof.tip) {
+                    Ok(Some(outcome)) => Ok(outcome),
+                    Ok(None) => steps.delete_branch(branch, Forcing::Unforced),
+                    Err(error) => Err(error),
                 }
             }
             BranchLicense::None | BranchLicense::Proven(_) => {
                 steps.delete_branch(branch, Forcing::Unforced)
             }
         };
-        report.branch = Some(outcome?);
+        match outcome {
+            Ok(outcome) => report.branch = Some(outcome),
+            Err(error) if report.worktree_removed() => report.branch_error = Some(error),
+            Err(error) => return Err(error),
+        }
     }
 
     Ok(report)
@@ -1882,7 +1902,6 @@ fn worktree_forcing(state: FreshWorktree, license: WorktreeLicense) -> Forcing {
 fn remove_worktree_in_background(
     path: &Path,
     license: &License,
-    expected: Option<&git::Worktree>,
     steps: &mut impl Steps,
 ) -> AppResult<git::WorktreeRemoveOutcome> {
     let state = steps.worktree_state(path);
@@ -1896,24 +1915,12 @@ fn remove_worktree_in_background(
         | FreshWorktree::Missing
         | FreshWorktree::SubmodulesUnreadable => false,
     };
-    let deregister = |steps: &mut dyn Steps, forcing| {
-        if let Some(expected) = expected
-            && !git::worktree_list()?
-                .iter()
-                .any(|wt| wt.same_checkout(expected) && !wt.locked)
-        {
-            return Ok(git::WorktreeRemoveOutcome::Failed(
-                "worktree changed".into(),
-            ));
-        }
-        steps.remove_worktree(path, forcing)
-    };
     if !may_stage {
-        return deregister(steps, fallback_forcing);
+        return steps.remove_worktree(path, fallback_forcing);
     }
 
     let staged = steps.stage_worktree(path)?;
-    let removal = deregister(steps, Forcing::Unforced);
+    let removal = steps.remove_worktree(path, Forcing::Unforced);
     match removal {
         Ok(git::WorktreeRemoveOutcome::Removed) => {
             // Deregistration is the Removal boundary. The durable staged record
@@ -3201,12 +3208,14 @@ mod tests {
         let mut steps = FakeSteps::new();
         steps.branch_error = true;
 
+        let mut reporter = EventReporter::default();
         let Err(failure) =
-            pending.finish_with_steps(UpstreamChoice::keep(), &mut steps, &mut SilentReporter)
+            pending.finish_with_steps(UpstreamChoice::keep(), &mut steps, &mut reporter)
         else {
             panic!("the branch process failure should stay fatal");
         };
 
+        assert_eq!(reporter.events, ["outcome", "hook"]);
         assert_eq!(failure.handoff(), Some(main.as_path()));
         assert_eq!(
             failure.into_error().to_string(),

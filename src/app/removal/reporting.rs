@@ -138,12 +138,11 @@ pub(crate) fn removal_outcome(report: &removal::Report<'_>) -> Vec<String> {
             Some(git::WorktreeRemoveOutcome::Removed) => {
                 // The worktree goes first, so one that went is reported
                 // alongside whatever the branch did afterwards.
-                let prefix = format!("removed worktree at {}, ", display_path(path));
-                report
-                    .branch
-                    .iter()
-                    .map(|outcome| branch_line(&prefix, name, outcome))
-                    .collect()
+                let removed = format!("removed worktree at {}", display_path(path));
+                match &report.branch {
+                    Some(outcome) => vec![branch_line(&format!("{removed}, "), name, outcome)],
+                    None => vec![format!("{} {removed}", done())],
+                }
             }
             // Unreachable: [`removal::remove`] always runs the worktree step for
             // a target that names one. Saying nothing is the safe reading if
@@ -289,6 +288,7 @@ mod tests {
             target,
             worktree,
             branch,
+            branch_error: None,
         }
     }
 

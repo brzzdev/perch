@@ -486,19 +486,19 @@ fn copy_preview_config(dir: &Path) -> AppResult<()> {
 fn prune_fetch(preview: Option<&Path>, remote: &str, root: &Path) -> FetchOutcome {
     let mut command = git_cmd(preview);
     // Automatic maintenance can prune missing registrations before we inspect their indexes.
-    command.args(["-c", "maintenance.auto=false"]);
+    command.args([
+        "-c",
+        "maintenance.auto=false",
+        "-c",
+        "fetch.recurseSubmodules=false",
+    ]);
     if let Some(dir) = preview {
         command
             .arg("-C")
             .arg(root)
             .arg("--git-dir")
             .arg(dir.join(".git"))
-            .args([
-                "-c",
-                "core.hooksPath=/dev/null",
-                "-c",
-                "fetch.recurseSubmodules=false",
-            ]);
+            .args(["-c", "core.hooksPath=/dev/null"]);
     }
     fetch_with(command, remote)
 }
@@ -1228,7 +1228,7 @@ pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
 pub(crate) struct Prune {
     config: Vec<String>,
     pub fetch: FetchOutcome,
-    main_config: Option<Vec<String>>,
+    main: Option<PathBuf>,
     pub remote: String,
     url: Option<String>,
     pub worktrees: Vec<Worktree>,
@@ -1244,14 +1244,14 @@ impl Prune {
         let url = fetch_url(None, root, &remote);
         let fetch = prune_fetch(preview, &remote, root);
         let worktrees = worktree_list()?;
-        let main_config = worktrees
+        let main = worktrees
             .first()
             .filter(|main| main.path != root)
-            .map(|main| config_entries(Some(&main.path)));
+            .map(|main| main.path.clone());
         Ok(Self {
             config,
             fetch,
-            main_config,
+            main,
             remote,
             url,
             worktrees,
@@ -1276,7 +1276,8 @@ impl Prune {
             (tracked && key == fetch)
                 || matches!(branch_config_key(key), Some((branch, "remote" | "merge")) if branch == name)
         };
-        for other in self.main_config.iter().chain([&config]) {
+        let main = self.main.as_deref().map(|dir| config_entries(Some(dir)));
+        for other in main.iter().chain([&config]) {
             if other.is_empty()
                 || other.iter().any(|entry| {
                     config_key(entry) == "perch.keep" && config_value(entry) == Some(name)

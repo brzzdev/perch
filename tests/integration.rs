@@ -2966,6 +2966,9 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
 fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     let (bare, parent, work) = setup_with_parent();
     let (_submodule, feature) = add_worktree_with_initialized_submodule(&work, &parent);
+    let caller = add_worktree(&work, &parent, "caller");
+    let kept = add_worktree(&work, &parent, "kept");
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
     let gone = add_worktree(&work, &parent, "gone");
     git(&gone, &["push", "-u", "origin", "gone"]);
     git(bare.path(), &["branch", "-D", "gone"]);
@@ -2990,13 +2993,14 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     git(&work, &["config", "status.showUntrackedFiles", "no"]);
     commit_in(&work, "advance", "advance the anchor");
 
-    let mut session = PtySession::spawn(perch_pty_command(&work, &["wt", "prune"]));
+    let mut session = PtySession::spawn(perch_pty_command(&caller, &["wt", "prune"]));
     session.wait_for("[ ] feature");
     session.send(b" ");
     session.wait_for("[x] feature");
     session.send(b"\x1b[B");
     session.send(b" ");
     session.wait_for("[x] ticked");
+    git(&work, &["config", "--worktree", "perch.keep", "kept"]);
     git(&published, &["push", "-u", "origin", "published"]);
     commit_in(&gone, "unique", "local work since the prompt");
     commit_in(&moved, "outside", "detached work since the prompt");
@@ -3017,6 +3021,7 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     assert!(moved.join("outside").exists(), "{text}");
     assert!(gone.join("unique").exists(), "{text}");
     assert!(changed.join("mine").exists(), "{text}");
+    assert!(kept.exists(), "{text}");
     assert!(published.exists() && !ticked.exists(), "{text}");
     assert!(unticked.join("mine").exists(), "{text}");
 }

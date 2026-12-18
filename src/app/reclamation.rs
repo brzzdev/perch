@@ -95,24 +95,35 @@ pub(super) struct Staged {
     pub(super) _lock: Option<File>,
 }
 
-/// Retries never wait for a lock or for file reclamation.
-pub(super) fn retry(protected: &[&Path]) {
-    let Ok(config) = repository_config() else {
-        return;
-    };
-    let Ok(records) = configured_records(&config) else {
-        return;
-    };
-    for record in records {
-        // The worker removes both the trash and any parents it leaves empty.
-        if protected
-            .iter()
-            .any(|dir| dir.starts_with(&record.trash) || record.trash.starts_with(dir))
-        {
+/// Staged registrations belong to recovery even when a retry is deferred.
+pub(super) fn recover(retry_from: Option<&[&Path]>) -> AppResult<Vec<PathBuf>> {
+    let common = git::common_dir()?.canonicalize()?;
+    let registrations = common.join("worktrees");
+    let mut staged = Vec::new();
+    for record in configured_records(&common.join("config"))? {
+        // The original may be missing, but both recorded paths share a parent.
+        let Some(parent) = record.trash.parent() else {
+            continue;
+        };
+        let resolved = parent.canonicalize().unwrap_or_else(|_| parent.to_owned());
+        let resolve = |path: &Path| resolved.join(path.file_name().unwrap_or_default());
+        if record.state == State::Staged {
+            staged.push(resolve(&record.original));
+        }
+        let Some(protected) = retry_from else {
+            continue;
+        };
+        let trash = resolve(&record.trash);
+        if protected.iter().any(|dir| {
+            dir.starts_with(&trash)
+                || trash.starts_with(dir)
+                || (record.state == State::Staged && dir.starts_with(&registrations))
+        }) {
             continue;
         }
         let _ = spawn_worker(&record);
     }
+    Ok(staged)
 }
 
 /// Record and move `original` to a hidden sibling on the same volume.

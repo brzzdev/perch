@@ -86,7 +86,7 @@ pub(crate) fn run_invocation(
             | Invocation::ListWorktrees
             | Invocation::RemoveWorktrees(_)
     ) {
-        reclamation::retry(&[]);
+        let _ = reclamation::recover(Some(&[]));
     }
 
     match invocation {
@@ -881,9 +881,14 @@ pub(crate) fn shell_quote(word: &str) -> String {
 /// Contracts a leading home directory to `~` so paths stay readable in prompts.
 pub(crate) fn display_path(path: &Path) -> String {
     let home = std::env::var_os("HOME");
-    match home.and_then(|home| path.strip_prefix(home).ok()) {
+    let path = match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
+    };
+    if path.contains(char::is_control) {
+        format!("{path:?}")
+    } else {
+        path
     }
 }
 

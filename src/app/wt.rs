@@ -216,16 +216,19 @@ pub(crate) fn run_ls() -> AppResult<()> {
     Ok(())
 }
 
+const WOULD_KEEP: &str = "Would keep";
+
 pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -> AppResult<()> {
     let shell = shell_directory
         .ok_or_else(|| std::io::Error::other("cannot locate the shell directory"))?
         .canonicalize()?;
     let cwd = env::current_dir()?.canonicalize()?;
+    let protected = [shell.as_path(), cwd.as_path()];
+    let staged = super::reclamation::recover((!options.dry_run).then_some(&protected))?;
     let preview = if options.dry_run {
         let worktrees = git::worktree_list()?;
         Some(git::preview_repository(&main_of(&worktrees)?.path)?)
     } else {
-        super::reclamation::retry(&[&shell, &cwd]);
         None
     };
     let dir = preview.as_ref().map(git::Preview::path);
@@ -242,6 +245,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         }
         let qualifies = sweep.qualifies(dir, wt);
         if qualifies
+            && !staged.contains(&wt.path)
             && !removal::contains_dir(wt, Some(&shell))
             && (cwd == shell || !removal::contains_dir(wt, Some(&cwd)))
             && let Some(admin) = wt.prune_registration(&common, &prune.worktrees)
@@ -255,18 +259,14 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
             prune.registrations.insert(wt.path.clone(), admin);
             candidates.push(wt.clone());
         } else if !qualifies && wt.branch.is_none() {
-            let action = if options.dry_run {
-                "Would keep"
-            } else {
-                "Kept"
-            };
+            let action = if options.dry_run { WOULD_KEEP } else { "Kept" };
             eprintln!(
                 "{action} {}  {}",
                 display_path(&wt.path),
                 marker::Marker::Unmerged(None)
             );
         } else if options.dry_run {
-            eprintln!("Would keep {}", display_path(&wt.path));
+            eprintln!("{WOULD_KEEP} {}", display_path(&wt.path));
         }
     }
     let assessment = removal::assess(removal::Request::Worktrees(
@@ -292,7 +292,7 @@ fn prune_choice(
             let action = if automatic {
                 "Would remove"
             } else {
-                "Would keep"
+                WOULD_KEEP
             };
             eprintln!("{action} {}", offer.label);
         } else if automatic {

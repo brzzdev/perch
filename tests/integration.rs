@@ -3023,7 +3023,7 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     let ticked = add_worktree(&work, &parent, "ticked");
     fs::write(ticked.join("discard"), "selected").unwrap();
     let published = add_worktree(&work, &parent, "published");
-    let unticked = ticked.with_file_name("unticked");
+    let unticked = ticked.with_file_name("un\nticked");
     git(
         &work,
         &[
@@ -3055,10 +3055,10 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     let raw = session.finish();
     let text = String::from_utf8_lossy(&raw);
     assert!(text.contains('◆') && !text.contains("[ ] safe"), "{text}");
-    for path in [&ticked, &unticked] {
+    for name in ["ticked", r"un\nticked"] {
         assert!(
             text.lines()
-                .any(|line| line.contains("[ ] ticked") && line.contains(path.to_str().unwrap())),
+                .any(|line| line.contains("[ ] ticked") && line.contains(&format!("/{name}"))),
             "{text}"
         );
     }
@@ -5332,6 +5332,8 @@ fn the_next_wt_command_retries_an_exact_recorded_external_trash_path() {
 fn a_staged_record_deregisters_before_reclaiming_after_a_crash() {
     let (_bare, parent, work) = setup_with_parent();
     let original = add_worktree(&work, &parent, "feature");
+    let admin = git(&original, &["rev-parse", "--absolute-git-dir"]);
+    let admin = PathBuf::from(stdout_str(&admin).trim());
     let trash = original
         .parent()
         .unwrap()
@@ -5339,6 +5341,12 @@ fn a_staged_record_deregisters_before_reclaiming_after_a_crash() {
     fs::rename(&original, &trash).unwrap();
     let record = reclamation_record("staged", &original, &trash);
     git(&work, &["config", "--add", RECLAMATION_KEY, &record]);
+
+    for shell in [&trash, &admin] {
+        let output = perch_args(shell, &["-C", work.to_str().unwrap(), "wt", "prune"]);
+        assert!(output.status.success(), "{}", stderr_str(&output));
+        assert!(admin.is_dir() && trash.exists() && local_branch_exists(&work, "feature"));
+    }
 
     let output = perch_args(&work, &["wt", "ls"]);
 

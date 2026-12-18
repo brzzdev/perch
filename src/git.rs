@@ -1376,7 +1376,7 @@ impl Sweep {
         match &wt.branch {
             Some(name) => {
                 !self.protected.contains(name)
-                    && (wt.prunable || self.stale.iter().any(|branch| branch.name == *name))
+                    && (wt.prunable || self.stale.binary_search_by(|b| b.name.cmp(name)).is_ok())
             }
             None => self
                 .anchor

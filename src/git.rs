@@ -380,9 +380,9 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
     {
         return FetchOutcome::Failed("prune requires a single remote".into());
     }
-    // A lossily decoded name can't be told apart from another remote's.
+    // A name holding U+FFFD may be lossy, so it can't be told apart from another remote's.
     if remote.contains(char::REPLACEMENT_CHARACTER) {
-        return FetchOutcome::Failed(format!("remote {remote} may not be valid UTF-8"));
+        return FetchOutcome::Failed(format!("remote {remote} might not be valid UTF-8"));
     }
     let key = format!("remote.{remote}.fetch");
     let configured: Vec<&str> = config

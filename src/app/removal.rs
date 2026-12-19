@@ -137,7 +137,7 @@ impl BranchRequest {
 
 struct PruneAssessment {
     missing: HashMap<PathBuf, PathBuf>,
-    preview: Option<PathBuf>,
+    preview: Option<git::Preview>,
 }
 
 pub(crate) struct WorktreeRequest {
@@ -169,12 +169,13 @@ impl WorktreeRequest {
         }
     }
 
-    pub(crate) fn for_prune(self, dir: Option<&Path>, missing: HashMap<PathBuf, PathBuf>) -> Self {
+    pub(crate) fn for_prune(
+        self,
+        preview: Option<git::Preview>,
+        missing: HashMap<PathBuf, PathBuf>,
+    ) -> Self {
         Self {
-            prune: Some(PruneAssessment {
-                missing,
-                preview: dir.map(Path::to_path_buf),
-            }),
+            prune: Some(PruneAssessment { missing, preview }),
             ..self
         }
     }
@@ -1379,7 +1380,7 @@ fn resolve_worktree_target(
 }
 
 fn build_worktree_assessment(
-    request: WorktreeRequest,
+    mut request: WorktreeRequest,
     mut worktree_dirty: impl FnMut(&Path) -> bool,
     mut worktree_submodules: impl FnMut(&Path) -> bool,
 ) -> AppResult<Assessment> {
@@ -1413,7 +1414,7 @@ fn build_worktree_assessment(
         &remote,
         match &request.prune {
             Some(prune) => BranchCheck::Prune {
-                preview: prune.preview.as_deref(),
+                preview: prune.preview.as_ref().map(git::Preview::path),
             },
             None => BranchCheck::for_target(request.target.as_deref()),
         },
@@ -1423,6 +1424,10 @@ fn build_worktree_assessment(
             .filter(|(index, _)| reachable(*index))
             .filter_map(|(_, (worktree, _))| worktree.branch.as_deref()),
     );
+    // TMPDIR can be inside a checkout whose dirtiness is about to be measured.
+    if let Some(prune) = &mut request.prune {
+        prune.preview = None;
+    }
     let (mut raw, mut locals) = (Vec::new(), Vec::new());
     for (index, (worktree, contains_cwd)) in removable.into_iter().enumerate() {
         let contains_shell = contains_dir(&worktree, request.shell_directory.as_deref());

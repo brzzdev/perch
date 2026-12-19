@@ -2946,7 +2946,10 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
 
     let list = || git(&work, &["worktree", "list", "--porcelain"]).stdout;
     let before = list();
-    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let preview = perch_command(&work, &["wt", "prune", "--dry-run"])
+        .env("TMPDIR", &clean)
+        .output()
+        .unwrap();
     let text = stderr_str(&preview);
     assert!(
         preview.status.success() && preview.stdout.is_empty(),

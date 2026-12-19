@@ -283,7 +283,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
     }
     let assessment = removal::assess(removal::Request::Worktrees(
         removal::WorktreeRequest::new(candidates, None, None, git::Forcing::Unforced)
-            .for_prune(dir, missing),
+            .for_prune(preview, missing),
     ))?;
     let choice = prune_choice(&assessment, options)?;
     if let Some(choice) = choice {

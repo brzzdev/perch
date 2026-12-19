@@ -578,9 +578,17 @@ impl PlannedLocal {
         if !prune.still_removable(path)? {
             return Ok(false);
         }
-        Ok(self.license.worktree.permits_file_discard()
-            || !path.is_dir()
-            || !git::index_hides_files(path))
+        let WorktreeLicense::Shown { dirty, submodules } = self.license.worktree else {
+            return Ok(true);
+        };
+        if path.is_dir() {
+            return Ok(dirty || !git::index_hides_files(path));
+        }
+        let Some(admin) = prune.registrations.get(path) else {
+            return Ok(false);
+        };
+        let risk = Risk::missing(admin);
+        Ok((dirty || !risk.dirty) && (submodules || !risk.submodules))
     }
 }
 

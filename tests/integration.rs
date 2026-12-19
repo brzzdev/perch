@@ -3084,6 +3084,8 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     let safe = add_worktree(&work, &parent, "safe");
     let changed = add_worktree(&work, &parent, "changed");
     let hidden = add_worktree(&work, &parent, "hidden");
+    let missing = add_worktree(&work, &parent, "missing");
+    fs::remove_dir_all(&missing).unwrap();
     let moved = add_worktree_detached(&work, parent.path(), "moved");
     let ticked = add_worktree(&work, &parent, "ticked");
     fs::write(ticked.join("discard"), "selected").unwrap();
@@ -3116,6 +3118,19 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     git(&hidden, &["update-index", "--assume-unchanged", "file.txt"]);
     fs::write(hidden.join("file.txt"), "after the prompt").unwrap();
     fs::write(feature.join("new"), "after the prompt").unwrap();
+    let staging = parent.path().join("staging");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("file.txt"), "staged after the prompt").unwrap();
+    let admin = work.join(".git/worktrees/missing");
+    git(
+        &work,
+        &[
+            &format!("--git-dir={}", admin.display()),
+            &format!("--work-tree={}", staging.display()),
+            "add",
+            "file.txt",
+        ],
+    );
     session.send(b"\r");
     let raw = session.finish();
     let text = String::from_utf8_lossy(&raw);
@@ -3137,6 +3152,10 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     );
     assert!(published.exists() && !ticked.exists(), "{text}");
     assert!(unticked.join("mine").exists(), "{text}");
+    assert!(
+        admin.exists() && local_branch_exists(&work, "missing"),
+        "{text}"
+    );
 }
 
 #[test]

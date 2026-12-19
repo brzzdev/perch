@@ -6132,7 +6132,7 @@ fn wt_rm_proves_against_the_main_worktrees_remote() {
 #[test]
 fn stale_cleanup_proves_against_the_main_worktrees_remote() {
     let (_bare, parent, work) = setup_with_parent();
-    squash_merged_fork_worktree(parent.path(), &work);
+    let feature = squash_merged_fork_worktree(parent.path(), &work);
     let side = parent.path().join("worktrees").join("repo").join("side");
     git(
         &work,
@@ -6146,6 +6146,26 @@ fn stale_cleanup_proves_against_the_main_worktrees_remote() {
         ],
     );
     git(&side, &["push", "-u", "fork", "side"]);
+
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
+    git(
+        &work,
+        &["config", "--worktree", "branch.main.remote", "fork"],
+    );
+    for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"][..]] {
+        let output = perch_args(&side, args);
+        let text = stderr_str(&output);
+        assert!(output.status.success() && feature.exists(), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("feature") && line.contains('↑')),
+            "{text}"
+        );
+    }
+    git(
+        &work,
+        &["config", "--worktree", "--unset", "branch.main.remote"],
+    );
 
     let text = String::from_utf8_lossy_owned(drive_multi_select_prompt(
         &side,

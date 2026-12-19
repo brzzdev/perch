@@ -1385,7 +1385,7 @@ fn build_worktree_assessment(
 ) -> AppResult<Assessment> {
     let main_worktree = super::wt::main_of(&request.worktrees)?;
     let main = main_worktree.path.clone();
-    let remote = git::current_remote(None, main_worktree.branch.as_deref());
+    let remote = git::current_remote(Some(&main), main_worktree.branch.as_deref());
     let removable: Vec<(git::Worktree, bool)> = request
         .worktrees
         .into_iter()

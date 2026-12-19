@@ -3082,6 +3082,7 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     git(bare.path(), &["branch", "-D", "gone"]);
     let safe = add_worktree(&work, &parent, "safe");
     let changed = add_worktree(&work, &parent, "changed");
+    let hidden = add_worktree(&work, &parent, "hidden");
     let moved = add_worktree_detached(&work, parent.path(), "moved");
     let ticked = add_worktree(&work, &parent, "ticked");
     fs::write(ticked.join("discard"), "selected").unwrap();
@@ -3111,6 +3112,8 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     commit_in(&gone, "unique", "local work since the prompt");
     commit_in(&moved, "outside", "detached work since the prompt");
     fs::write(changed.join("mine"), "after the prompt").unwrap();
+    git(&hidden, &["update-index", "--assume-unchanged", "file.txt"]);
+    fs::write(hidden.join("file.txt"), "after the prompt").unwrap();
     fs::write(feature.join("new"), "after the prompt").unwrap();
     session.send(b"\r");
     let raw = session.finish();
@@ -3127,6 +3130,10 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     assert!(moved.join("outside").exists(), "{text}");
     assert!(gone.join("unique").exists(), "{text}");
     assert!(changed.join("mine").exists(), "{text}");
+    assert_eq!(
+        fs::read_to_string(hidden.join("file.txt")).unwrap(),
+        "after the prompt"
+    );
     assert!(published.exists() && !ticked.exists(), "{text}");
     assert!(unticked.join("mine").exists(), "{text}");
 }

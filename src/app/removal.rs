@@ -573,6 +573,17 @@ struct PlannedLocal {
     upstream: Option<(UpstreamId, git::RemoteBranch)>,
 }
 
+impl PlannedLocal {
+    fn still_prunable(&self, prune: &git::Prune, path: &Path) -> AppResult<bool> {
+        let hides_edits = matches!(
+            self.license.worktree,
+            WorktreeLicense::Shown { dirty: false, .. }
+        ) && path.is_dir()
+            && git::index_hides_files(path);
+        Ok(!hides_edits && prune.still_removable(path)?)
+    }
+}
+
 pub(crate) trait Reporter {
     fn emit(&mut self, line: String);
 
@@ -801,8 +812,8 @@ impl Pending {
         };
         for local in self.locals {
             if let (Some(prune), Some(path)) = (&self.prune, local.target.path())
-                && !prune
-                    .still_removable(path)
+                && !local
+                    .still_prunable(prune, path)
                     .map_err(|error| FinishFailure::new(error, None))?
             {
                 reporter.emit(format!("Kept {} (worktree changed)", display_path(path)));

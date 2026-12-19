@@ -190,6 +190,10 @@ perch wt new 545 renovate/realm-swiftlint-0.x
 # List all worktrees
 perch wt ls
 
+# Sweep stale worktrees without switching
+perch wt prune --dry-run
+perch wt prune
+
 # Remove one or more worktrees, deleting the branch along with them
 perch wt rm           # multi-select picker
 perch wt rm feature   # specific
@@ -199,9 +203,15 @@ perch wt rm . --force # …without being asked about uncommitted work
 
 Worktrees land at `../worktrees/<repo>/<branch>` relative to the main checkout. Branch names with slashes (`feature/foo`) preserve their structure as subdirectories. Pass a separate worktree directory name to use one directory below the repository's worktree root instead, such as `../worktrees/<repo>/545`. The name cannot be `.`, `..`, or contain a path separator. A branch whose path would leave the worktree root, through an absolute path, an empty, `.`, or `..` component, or a symlink inside the root, is refused before perch touches the filesystem. If the branch already has a registered worktree, Perch uses its actual path and ignores the requested name.
 
-If the worktree directory name collides with `ls`, `new`, `rm`, `list`, or `remove`, put `--` before it: `perch wt -- rm feature`.
+If the worktree directory name collides with `list`, `ls`, `new`, `prune`, `remove`, or `rm`, put `--` before it: `perch wt -- rm feature`.
 
 `--no-switch` suppresses the directory handoff to the shell wrapper. Creation, fetching, hooks, and stale-branch cleanup still run as usual.
+
+Run `perch wt prune --dry-run` to see which worktrees would go and which need a decision. The preview fetches like a real run, then stops before removing anything. Both modes fetch only the refspecs that write under `refs/remotes/`, without tags, and skip the fetch with a warning when the remote is a group, has no such refspec, has a refspec that isn't valid UTF-8, or has a refspec whose exact destination may be a symbolic ref.
+
+`perch wt prune` fetches and applies the [stale branch rules](#cleaning-up-stale-branches) to linked worktrees. It treats an upstream as gone only after fetching its remote successfully, and only when a plain ref under `refs/remotes/` tracks it, never a symbolic one. It clears missing registrations unless the branch is kept or still published. It skips in-progress Git operations and removes detached worktrees whose commits the default branch already reaches. A detached worktree with commits outside that history is listed with `↑` and stays. The main checkout, the shell's worktree, the worktree selected by `-C`, and branches in `perch.keep` always stay. So does a worktree whose own config, or the main checkout's, keeps its branch or tracks it from another server, and any worktree with a branch when the remote's URL goes through a helper, which can resolve it differently from each directory.
+
+Safe worktrees go with their branches automatically. Tick any risky rows you also want removed. Outside a terminal, Perch lists those rows with their markers and leaves them alone. `--force` includes them without asking. Pruning never switches directories.
 
 `wt rm .` removes the worktree you're in and `cd`s you back to the main checkout. If your cwd is the main checkout there's nothing for `.` to name, and it says so.
 
@@ -217,7 +227,7 @@ A named target like `wt rm .` has no row to carry a marker, so the same informat
 
 Nothing at risk means no prompt at all. `--force` (`-f`) skips it. In a pipe or CI run there's no way to show the warning or ask, so a risky removal refuses and exits non-zero unless you pass `--force`.
 
-After a removable worktree passes those guards, Perch moves its directory to a hidden sibling, removes the Git registration, and starts reclaiming the files in the background. The command returns once the original path and registration are gone, so disk space may come back shortly after `wt rm` exits. If background reclamation is interrupted, the next `wt` command retries the exact recorded trash path silently.
+After a removable worktree passes those guards, `wt rm` moves its directory to a hidden sibling, removes the Git registration, and starts reclaiming the files in the background. The command returns once the original path and registration are gone, so disk space may come back shortly after `wt rm` exits. If background reclamation is interrupted, the next `wt` command retries the exact recorded trash path silently, except `wt prune --dry-run`. `wt prune` waits for Git to remove each selected checkout and leaves its parent directories alone. Before each removal it checks the worktree again and keeps any that changed while you were choosing.
 
 Plain `perch <branch>` also knows about worktrees: if the picked branch is already checked out in another worktree, it hands off to that worktree rather than failing with git's "already checked out" error. `perch br <branch>` is the one that won't, since it promises a checkout here:
 
@@ -326,7 +336,7 @@ autoload -Uz compinit && compinit
 
 ## Cleaning up stale branches
 
-After a switch, `perch` offers to delete branches that have outlived their purpose — those whose work has landed on your default branch, and those whose upstream has been deleted. Nothing is judged against the worktree you happen to be standing in: the default branch is the yardstick. A branch you just created and haven't committed to isn't offered, unless you cut it from a default branch that was itself ahead of or behind its remote, in which case it borrows that branch's position and can be — see [ADR 0002](docs/adr/0002-staleness-is-anchored-to-the-default-branch.md) for why no amount of ref-reading tells the two apart. A branch checked out in another worktree appears here too, annotated with the worktree that holds it; deleting it removes that worktree as well:
+After a switch, `perch` offers to delete branches that have outlived their purpose — those whose work has landed on your default branch, and those whose upstream has been deleted, which only a missing plain ref under `refs/remotes/` shows. Nothing is judged against the worktree you happen to be standing in: the default branch is the yardstick. A branch you just created and haven't committed to isn't offered, unless you cut it from a default branch that was itself ahead of or behind its remote, in which case it borrows that branch's position and can be — see [ADR 0002](docs/adr/0002-staleness-is-anchored-to-the-default-branch.md) for why no amount of ref-reading tells the two apart. A branch checked out in another worktree appears here too, annotated with the worktree that holds it; deleting it removes that worktree as well:
 
 ```
 ? Delete stale branches (space to toggle, →/← all/none)

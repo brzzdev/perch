@@ -6,7 +6,7 @@ use std::time::Duration;
 use console::{Key, StyledObject, Term, style};
 use indicatif::ProgressBar;
 
-use crate::grammar::{Invocation, Navigation, Verb, WorktreeDirectoryName};
+use crate::grammar::{Invocation, Navigation, PruneOptions, Verb, WorktreeDirectoryName};
 use crate::{AppResult, Error, forge, git};
 
 pub mod br;
@@ -82,8 +82,9 @@ pub(crate) fn run_invocation(
 ) -> AppResult<()> {
     if matches!(
         &invocation,
-        Invocation::Navigate(Navigation::Worktree { .. })
-            | Invocation::ListWorktrees
+        Invocation::ListWorktrees
+            | Invocation::Navigate(Navigation::Worktree { .. })
+            | Invocation::PruneWorktrees(PruneOptions { dry_run: false, .. })
             | Invocation::RemoveWorktrees(_)
     ) {
         reclamation::retry();
@@ -101,6 +102,7 @@ pub(crate) fn run_invocation(
             target.as_deref(),
             shell_handoff,
         ),
+        Invocation::PruneWorktrees(options) => wt::run_prune(options, shell_directory.as_deref()),
         Invocation::RemoveBranches(removal) => br::run_rm(&removal),
         Invocation::ListWorktrees => wt::run_ls(),
         Invocation::RemoveWorktrees(removal) => wt::run_rm(&removal, shell_directory),
@@ -879,9 +881,18 @@ pub(crate) fn shell_quote(word: &str) -> String {
 /// Contracts a leading home directory to `~` so paths stay readable in prompts.
 pub(crate) fn display_path(path: &Path) -> String {
     let home = std::env::var_os("HOME");
-    match home.and_then(|home| path.strip_prefix(home).ok()) {
+    let path = match home.and_then(|home| path.strip_prefix(home).ok()) {
         Some(rest) => format!("~/{}", rest.display()),
         None => path.display().to_string(),
+    };
+    single_line_path(path)
+}
+
+fn single_line_path(path: String) -> String {
+    if path.contains(char::is_control) {
+        format!("{path:?}")
+    } else {
+        path
     }
 }
 

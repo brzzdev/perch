@@ -109,6 +109,16 @@ pub(super) fn retry() {
     }
 }
 
+/// Checkouts an earlier Removal moved aside but has not yet deregistered.
+pub(super) fn staged() -> AppResult<Vec<PathBuf>> {
+    let records = configured_records(&repository_config()?)?;
+    Ok(records
+        .into_iter()
+        .filter(|record| record.state == State::Staged)
+        .map(|record| record.original)
+        .collect())
+}
+
 /// Record and move `original` to a hidden sibling on the same volume.
 pub(super) fn stage(original: &Path) -> AppResult<Staged> {
     let config = repository_config()?;

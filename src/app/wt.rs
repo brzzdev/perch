@@ -12,7 +12,7 @@ use super::{
     prompt_delete_stale_branches, removal, report_fetch_failure, report_update, seed,
     select_removal_locals, spinner, warn,
 };
-use crate::grammar::{ShellHandoff, Verb, WorktreeRemoval};
+use crate::grammar::{PruneOptions, ShellHandoff, Verb, WorktreeRemoval};
 use crate::{AppResult, Error, forge, git};
 
 enum Action {
@@ -203,17 +203,113 @@ pub(crate) fn run_ls() -> AppResult<()> {
     for (w, status) in worktrees.iter().zip(&statuses) {
         let label = w.branch.as_deref().unwrap_or("(detached)");
         let main_mark = if w.is_main { "*" } else { " " };
+        let path = super::single_line_path(w.path.display().to_string());
         if status_width == 0 {
-            println!("{main_mark} {label:max_branch$}  {}", w.path.display());
+            println!("{main_mark} {label:max_branch$}  {path}");
         } else {
             let pad = " ".repeat(status_width - measure_text_width(status));
-            println!(
-                "{main_mark} {label:max_branch$}  {status}{pad}  {}",
-                w.path.display()
-            );
+            println!("{main_mark} {label:max_branch$}  {status}{pad}  {path}");
         }
     }
     Ok(())
+}
+
+const WOULD_KEEP: &str = "Would keep";
+
+pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -> AppResult<()> {
+    let shell = shell_directory
+        .ok_or_else(|| std::io::Error::other("cannot locate the shell directory"))?
+        .to_owned();
+    let mut prune = git::Prune::start(shell, env::current_dir()?)?;
+    report_fetch_failure(&prune.fetch);
+    let staged = super::reclamation::staged()?;
+    let sweep = prune.sweep()?;
+    let mut candidates = Vec::new();
+    for wt in &prune.worktrees {
+        if wt.is_main {
+            candidates.push(wt.clone());
+            continue;
+        }
+        let qualifies = sweep.qualifies(wt);
+        if qualifies
+            && !staged.contains(&wt.path)
+            && let Some(admin) = prune.registration(wt, &prune.worktrees)
+            && prune.shares_config(wt, &admin)
+        {
+            prune.registrations.insert(wt.path.clone(), admin);
+            candidates.push(wt.clone());
+        } else if !qualifies && wt.branch.is_none() {
+            let action = if options.dry_run { WOULD_KEEP } else { "Kept" };
+            eprintln!(
+                "{action} {}  {}",
+                display_path(&wt.path),
+                marker::Marker::Unmerged(None)
+            );
+        } else if options.dry_run {
+            eprintln!("{WOULD_KEEP} {}", display_path(&wt.path));
+        }
+    }
+    let assessment = removal::assess(removal::Request::Worktrees(
+        removal::WorktreeRequest::new(candidates, None, None, git::Forcing::Unforced)
+            .for_prune(prune.registrations.clone()),
+    ))?;
+    if let Some(choice) = prune_choice(&assessment, options)? {
+        assessment.choose(choice)?.finish_prune(prune)?;
+    }
+    Ok(())
+}
+
+fn prune_choice(
+    assessment: &removal::Assessment,
+    options: PruneOptions,
+) -> AppResult<Option<removal::LocalChoice>> {
+    let mut ids = Vec::new();
+    let mut risky = Vec::new();
+    for offer in assessment.offers() {
+        let automatic = options.force || !assessment.risky(offer.id());
+        if options.dry_run {
+            let action = if automatic {
+                "Would remove"
+            } else {
+                WOULD_KEEP
+            };
+            eprintln!("{action} {}", offer.label);
+        } else if automatic {
+            ids.push(offer.id());
+        } else {
+            risky.push(offer);
+        }
+    }
+    if !risky.is_empty() {
+        if let Some(keys) = interactive_keys() {
+            let items: Vec<_> = risky.iter().copied().map(picker::MultiItem::from).collect();
+            let selected = picker::multi_select(
+                "Also remove risky worktrees (space to toggle, →/← all/none)",
+                assessment.legend(),
+                &items,
+                keys,
+            )?;
+            ids.extend(
+                selected
+                    .into_iter()
+                    .flatten()
+                    .map(|index| risky[index].id()),
+            );
+        } else {
+            for offer in risky {
+                eprintln!("Kept {}", offer.label);
+            }
+        }
+    }
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let choice = if options.force {
+        removal::LocalChoice::forced_picked(ids)
+    } else {
+        removal::LocalChoice::picked(ids)
+    };
+    Ok(Some(choice))
 }
 
 pub(crate) fn run_rm(options: &WorktreeRemoval, shell_directory: Option<PathBuf>) -> AppResult<()> {
@@ -568,7 +664,7 @@ fn removable(worktrees: &[git::Worktree]) -> impl Iterator<Item = &git::Worktree
     worktrees.iter().filter(|w| !w.is_main)
 }
 
-fn main_of(worktrees: &[git::Worktree]) -> AppResult<&git::Worktree> {
+pub(super) fn main_of(worktrees: &[git::Worktree]) -> AppResult<&git::Worktree> {
     worktrees
         .iter()
         .find(|w| w.is_main)
@@ -656,7 +752,9 @@ mod tests {
         git::Worktree {
             path: PathBuf::from(path),
             branch: branch.map(str::to_string),
+            head: None,
             is_main: false,
+            locked: false,
             prunable: false,
         }
     }

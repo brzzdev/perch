@@ -174,6 +174,16 @@ _perch_complete_words() {
     return
   fi
 
+  if [[ "$verb" == "wt" && "$subverb" == "prune" ]] && (( pos >= 3 )); then
+    COMPREPLY=()
+    local used=" ${cmdline[*]:3:pos-3} "
+    local -a prune_options=()
+    [[ "$used" == *" --dry-run "* ]] || prune_options+=(--dry-run)
+    [[ "$used" == *" -f "* || "$used" == *" --force "* ]] || prune_options+=(--force)
+    _perch_reply "$cur" < <(printf '%s\n' "${prune_options[@]}")
+    return
+  fi
+
   if [[ "$verb" == "wt" && "$subverb" == "rm" ]] && (( pos >= 3 )); then
     if _perch_rm_wants_target wt "${cmdline[@]:3:pos-3}"; then
       COMPREPLY=()
@@ -191,8 +201,8 @@ _perch_complete_words() {
       elif (( reads_options )) && [[ "$word" == "--no-switch" ]]; then
         has_no_switch=1
       elif (( reads_options && positionals == 0 )) &&
-        [[ "$word" == "ls" || "$word" == "new" || "$word" == "rm" || "$word" == "list" ||
-          "$word" == "remove" ]]; then
+        [[ "$word" == "list" || "$word" == "ls" || "$word" == "new" ||
+          "$word" == "prune" || "$word" == "remove" || "$word" == "rm" ]]; then
         return
       else
         (( positionals += 1 ))
@@ -202,7 +212,7 @@ _perch_complete_words() {
     COMPREPLY=()
     if (( positionals == 0 )); then
       if (( reads_options )); then
-        _perch_reply "$cur" < <(printf '%s\n' ls new rm; _perch_offers wt "${wt_words[@]}")
+        _perch_reply "$cur" < <(printf '%s\n' ls new prune rm; _perch_offers wt "${wt_words[@]}")
       else
         _perch_reply "$cur" < <(_perch_offers wt "${wt_words[@]}")
       fi

@@ -2,6 +2,7 @@ use std::assert_matches;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -247,7 +248,7 @@ fn stderr_str(output: &Output) -> String {
 fn local_branch_exists(work: &Path, branch: &str) -> bool {
     let output = git(
         work,
-        &["branch", "--list", "--format=%(refname:short)", branch],
+        &["branch", "--list", "--format=%(refname:strip=2)", branch],
     );
     stdout_str(&output).lines().any(|name| name == branch)
 }
@@ -903,10 +904,28 @@ fn without_a_default_branch_only_gone_upstreams_are_stale() {
     git(bare.path(), &["branch", "-D", "abandoned"]);
     git(work.path(), &["fetch", "--prune", "origin"]);
 
+    // Only a missing plain ref under refs/remotes proves an upstream gone.
+    git(work.path(), &["branch", "tagged"]);
+    git(work.path(), &["config", "branch.tagged.remote", "origin"]);
+    git(
+        work.path(),
+        &["config", "branch.tagged.merge", "refs/tags/missing"],
+    );
+    git(
+        work.path(),
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/tags/*:refs/tags/*",
+        ],
+    );
+
     git(work.path(), &["remote", "set-head", "origin", "--delete"]);
 
     let _cwd = cwd_at(work.path());
     let stale = stale_names("origin");
+    assert!(!stale.contains(&"tagged".to_string()), "got: {stale:?}");
 
     assert!(
         !stale.contains(&"merged-work".to_string()),
@@ -1023,6 +1042,7 @@ fn wt_rm_complete_lists_every_name_rm_accepts() {
 
     // Detached: no branch, so its directory name is the only handle on it.
     add_worktree_detached(&work, parent.path(), "spike");
+    add_worktree_detached(&work, parent.path(), "un\nticked");
 
     // Prunable: registered but gone from disk, which is what `wt rm` is for.
     let gone = add_worktree_branch(&work, parent.path(), "abandoned");
@@ -2749,22 +2769,849 @@ fn wt_recreates_worktree_whose_directory_was_deleted_by_hand() {
 #[test]
 fn wt_ls_lists_all_worktrees() {
     let (_bare, parent, work) = setup_with_parent();
-
-    git(&work, &["branch", "feature"]);
-    let path = parent.path().join("worktrees").join("repo").join("feature");
-    git(
-        &work,
-        &["worktree", "add", path.to_str().unwrap(), "feature"],
-    );
+    add_worktree(&work, &parent, "feature");
+    add_worktree_detached(&work, parent.path(), "two\nlines");
 
     let output = perch_args(&work, &["wt", "ls"]);
     assert!(output.status.success(), "stderr: {}", stderr_str(&output));
 
     let out = stdout_str(&output);
+    assert!(out.contains(r"two\nlines"), "{out}");
     assert!(out.contains("main"), "ls should mention main; got: {out}");
     assert!(
         out.contains("feature"),
         "ls should mention feature; got: {out}"
+    );
+}
+
+#[test]
+fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() {
+    let (bare, parent, work) = setup_with_parent();
+    push_topic_branch(&work, "feature");
+    git(&work, &["checkout", "main"]);
+    let path = parent.path().join("held");
+    git(
+        &work,
+        &["worktree", "add", path.to_str().unwrap(), "feature"],
+    );
+    git(&work, &["merge", "--squash", "feature"]);
+    git(&work, &["commit", "-m", "squash feature"]);
+    git(bare.path(), &["branch", "-D", "feature"]);
+    git(&work, &["tag", "feature"]);
+    let log = parent.path().join("removed");
+    let script = format!(r#"echo "$PERCH_WORKTREE" >> '{}'"#, log.display());
+    git(&work, &["config", "perch.hook.removed", &script]);
+    let resolved = path.canonicalize().unwrap();
+    let subdir = work.join("subdir");
+    fs::create_dir(&subdir).unwrap();
+    git(&work, &["config", "fetch.pruneTags", "true"]);
+    for refspec in [
+        "+refs/tags/*:refs/remotes/origin/tags/*",
+        "+refs/tags/*:refs/tags/*",
+    ] {
+        git(&work, &["config", "--add", "remote.origin.fetch", refspec]);
+    }
+    git(&work, &["push", "origin", "main:refs/tags/remote-only"]);
+    let local_refs = || {
+        let refs = stdout_str(&git(&work, &["show-ref"]));
+        refs.lines()
+            .filter(|line| !line.contains(" refs/remotes/"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let before = local_refs();
+
+    let preview = perch_hooked(&subdir, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        text.lines()
+            .any(|line| line.contains("Would remove") && line.contains("feature")),
+        "{text}"
+    );
+    assert_eq!(before, local_refs());
+    assert!(path.exists() && !log.exists());
+
+    let output = perch_hooked(&subdir, &["wt", "prune"]);
+    let stderr = stderr_str(&output);
+    assert!(
+        output.status.success() && output.stdout.is_empty(),
+        "{stderr}"
+    );
+    assert!(
+        !path.exists() && !local_branch_exists(&work, "feature"),
+        "{stderr}"
+    );
+    assert!(stderr.contains(resolved.to_str().unwrap()), "{stderr}");
+    git(&work, &["rev-parse", "--verify", "refs/tags/feature"]);
+    assert_eq!(
+        fs::read_to_string(log).unwrap(),
+        format!("{}\n", resolved.display())
+    );
+}
+
+#[test]
+fn wt_prune_respects_the_main_checkouts_attributes() {
+    let (_bare, parent, work) = setup_with_parent();
+    land_two_edits(&work, Landing::SquashThenRevertHalf);
+    let path = parent.path().join("held");
+    git(
+        &work,
+        &["worktree", "add", path.to_str().unwrap(), "feature"],
+    );
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        preview.status.success() && text.contains("Would remove feature"),
+        "{text}"
+    );
+
+    fs::write(work.join(".gitattributes"), "f.txt -diff\n").unwrap();
+    for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"][..]] {
+        let output = perch_args(&work, args);
+        let text = stderr_str(&output);
+        assert!(output.status.success() && path.exists(), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("feature") && line.contains('↑')),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn wt_prune_keeps_detached_work_outside_the_anchor_and_protects_the_shell() {
+    let (_bare, parent, work) = setup_with_parent();
+    git(&work, &["config", "worktree.useRelativePaths", "true"]);
+    let clean = add_worktree_detached(&work, parent.path(), "clean");
+    let shell = add_worktree_detached(&work, parent.path(), "shell");
+    let unique = add_worktree_detached(&work, parent.path(), "unique");
+    commit_in(&unique, "new", "only here");
+    git(&work, &["worktree", "lock", unique.to_str().unwrap()]);
+    let missing = add_worktree_detached(&work, parent.path(), "missing");
+    fs::remove_dir_all(missing).unwrap();
+    let orphan = add_worktree_detached(&work, parent.path(), "orphan");
+    commit_in(&orphan, "only", "no other ref");
+    fs::remove_dir_all(orphan).unwrap();
+    git(&work, &["branch", "-dr", "origin/main"]);
+    git(&work, &["remote", "set-url", "origin", "./offline"]);
+
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        preview.status.success()
+            && text
+                .lines()
+                .any(|line| line.contains("Would remove") && line.contains("clean"))
+            && text
+                .lines()
+                .any(|line| line.contains("unique") && line.contains('↑')),
+        "{text}"
+    );
+    git(&work, &["worktree", "unlock", unique.to_str().unwrap()]);
+    let output = perch_args(&shell, &["-C", work.to_str().unwrap(), "wt", "prune"]);
+    let stderr = stderr_str(&output);
+    assert!(
+        output.status.success() && output.stdout.is_empty(),
+        "{stderr}"
+    );
+    assert!(
+        !clean.exists() && shell.exists() && unique.exists(),
+        "{stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.contains("unique") && line.contains('↑')),
+        "{stderr}"
+    );
+    let list = git(&work, &["worktree", "list", "--porcelain"]);
+    assert!(!stdout_str(&list).contains("missing"));
+    assert!(stdout_str(&list).contains("orphan"), "{stderr}");
+
+    let moved = shell.with_file_name("moved");
+    fs::rename(shell, &moved).unwrap();
+    git(&moved, &["rev-parse", "--absolute-git-dir"]);
+    let output = perch_args(&moved, &["-C", work.to_str().unwrap(), "wt", "prune"]);
+    assert!(output.status.success(), "{}", stderr_str(&output));
+    git(&moved, &["rev-parse", "--absolute-git-dir"]);
+
+    let nested = add_worktree_detached(&work, parent.path(), "fix/login");
+    let shell = nested.parent().unwrap();
+    let output = perch_args(shell, &["-C", work.to_str().unwrap(), "wt", "prune"]);
+    assert!(
+        output.status.success() && !nested.exists() && shell.is_dir(),
+        "{}",
+        stderr_str(&output)
+    );
+}
+
+#[test]
+fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_kept_branches() {
+    let (_bare, parent, work) = setup_with_parent();
+    let clean = add_worktree_detached(&work, parent.path(), "clean");
+    let dirty = add_worktree(&work, &parent, "dirty");
+    let filtered = add_worktree(&work, &parent, "filtered");
+    git(&work, &["config", "filter.broken.clean", "false"]);
+    git(&work, &["config", "filter.broken.required", "true"]);
+    fs::write(filtered.join(".gitattributes"), "file.txt filter=broken\n").unwrap();
+    fs::write(filtered.join("file.txt"), "edits\n").unwrap();
+    let hidden = add_worktree(&work, &parent, "hidden");
+    git(&hidden, &["update-index", "--assume-unchanged", "file.txt"]);
+    fs::write(hidden.join("file.txt"), "mine").unwrap();
+    let kept = add_worktree(&work, &parent, "kept");
+    commit_in(&work, "advance", "advance the anchor");
+    let live = add_worktree(&work, &parent, "published");
+    git(&live, &["push", "-u", "origin", "published"]);
+    fs::remove_dir_all(live).unwrap();
+    git(&work, &["config", "perch.keep", "kept"]);
+    git(&work, &["config", "status.showUntrackedFiles", "no"]);
+    fs::write(dirty.join("unsaved"), "mine").unwrap();
+
+    let list = || git(&work, &["worktree", "list", "--porcelain"]).stdout;
+    let before = list();
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        preview.status.success() && preview.stdout.is_empty(),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line.contains("Would remove") && line.contains("clean")),
+        "{text}"
+    );
+    let assert_kept = |text: &str, action: &str| {
+        for name in ["dirty", "filtered", "hidden"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(action) && line.contains(name) && line.contains('●')),
+                "{text}"
+            );
+        }
+    };
+    assert_kept(&text, "Would keep");
+    assert_eq!(before, list());
+
+    let output = perch_args(&work, &["wt", "prune"]);
+    let text = stderr_str(&output);
+    assert!(
+        output.status.success() && !clean.exists() && dirty.exists(),
+        "{text}"
+    );
+    assert_kept(&text, "Kept");
+    assert_eq!(
+        fs::read_to_string(filtered.join("file.txt")).unwrap(),
+        "edits\n"
+    );
+    assert_eq!(fs::read_to_string(hidden.join("file.txt")).unwrap(), "mine");
+    let outer = add_worktree_detached(&work, parent.path(), "outer");
+    let nested = outer.join("kept");
+    fs::rename(&kept, &nested).unwrap();
+    std::os::unix::fs::symlink(&nested, &kept).unwrap();
+    let forced = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(forced.status.success() && !dirty.exists() && !hidden.exists() && kept.exists());
+    let branches = branch_listing(&work);
+    assert!(branches.contains("kept") && !branches.contains("dirty"));
+    assert!(local_branch_exists(&work, "published"));
+    assert!(String::from_utf8_lossy(&list()).contains("branch refs/heads/published"));
+}
+
+#[test]
+fn wt_prune_keeps_a_worktree_when_its_warning_would_scroll_off_screen() {
+    let (_bare, parent, work) = setup_with_parent();
+    let path = parent.path().join("a".repeat(200));
+    git(
+        &work,
+        &["worktree", "add", "-b", "topic", path.to_str().unwrap()],
+    );
+    fs::write(path.join("mine"), "keep").unwrap();
+    commit_in(&work, "advance", "advance the anchor");
+    let mut session = PtySession::spawn(perch_pty_command(&work, &["wt", "prune"]));
+    session.wait_for("[ ] topic");
+    session
+        .master
+        .resize(portable_pty::PtySize {
+            cols: 40,
+            rows: 6,
+            ..Default::default()
+        })
+        .unwrap();
+    session.send(b" \r");
+    let output = session.finish();
+    assert!(
+        path.join("mine").exists(),
+        "{}",
+        String::from_utf8_lossy(&output)
+    );
+    git(&work, &["rev-parse", "--verify", "refs/heads/topic"]);
+}
+
+#[test]
+fn wt_prune_spares_a_shell_moved_under_a_ticked_checkout() {
+    let (_bare, parent, work) = setup_with_parent();
+    let shell = parent.path().join("shell");
+    fs::create_dir(&shell).unwrap();
+    let ticked = add_worktree_detached(&work, parent.path(), "ticked");
+    fs::write(shell.join("mine"), "keep").unwrap();
+    fs::write(ticked.join("discard"), "selected").unwrap();
+    let mut session = PtySession::spawn(perch_pty_command(
+        &shell,
+        &["-C", work.to_str().unwrap(), "wt", "prune"],
+    ));
+    session.wait_for("ticked");
+    session.send(b" ");
+    session.wait_for("[x]");
+    let moved = ticked.join("shell");
+    fs::rename(&shell, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &shell).unwrap();
+    session.send(b"\r");
+    let output = session.finish();
+    assert!(
+        moved.join("mine").exists(),
+        "{}",
+        String::from_utf8_lossy(&output)
+    );
+}
+
+#[test]
+fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
+    let (bare, parent, work) = setup_with_parent();
+    let (_submodule, feature) = add_worktree_with_initialized_submodule(&work, &parent);
+    let caller = add_worktree(&work, &parent, "caller");
+    let gone = add_worktree(&work, &parent, "gone");
+    git(&gone, &["push", "-u", "origin", "gone"]);
+    git(bare.path(), &["branch", "-D", "gone"]);
+    let safe = add_worktree(&work, &parent, "safe");
+    let changed = add_worktree(&work, &parent, "changed");
+    let hidden = add_worktree(&work, &parent, "hidden");
+    let kept_late = add_worktree(&work, &parent, "kept-late");
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
+    let missing = add_worktree(&work, &parent, "missing");
+    fs::remove_dir_all(&missing).unwrap();
+    let moved = add_worktree_detached(&work, parent.path(), "moved");
+    let ticked = add_worktree(&work, &parent, "ticked");
+    fs::write(ticked.join("discard"), "selected").unwrap();
+    let published = add_worktree(&work, &parent, "published");
+    let unticked = ticked.with_file_name("un\nticked");
+    git(
+        &work,
+        &[
+            "worktree",
+            "add",
+            "--force",
+            unticked.to_str().unwrap(),
+            "ticked",
+        ],
+    );
+    fs::write(unticked.join("mine"), "keep").unwrap();
+    git(&work, &["config", "status.showUntrackedFiles", "no"]);
+    commit_in(&work, "advance", "advance the anchor");
+
+    let mut session = PtySession::spawn(perch_pty_command(&caller, &["wt", "prune"]));
+    session.wait_for("[ ] feature");
+    session.send(b" ");
+    session.wait_for("[x] feature");
+    session.send(b"\x1b[B ");
+    session.wait_for("[x] ticked");
+    git(&published, &["push", "-u", "origin", "published"]);
+    commit_in(&gone, "unique", "local work since the prompt");
+    commit_in(&moved, "outside", "detached work since the prompt");
+    fs::write(changed.join("mine"), "after the prompt").unwrap();
+    git(&hidden, &["update-index", "--assume-unchanged", "file.txt"]);
+    fs::write(hidden.join("file.txt"), "after the prompt").unwrap();
+    fs::write(feature.join("new"), "after the prompt").unwrap();
+    git(
+        &kept_late,
+        &["config", "--worktree", "perch.keep", "kept-late"],
+    );
+    let staging = parent.path().join("staging");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("file.txt"), "staged after the prompt").unwrap();
+    let admin = work.join(".git/worktrees/missing");
+    git(
+        &work,
+        &[
+            &format!("--git-dir={}", admin.display()),
+            &format!("--work-tree={}", staging.display()),
+            "add",
+            "file.txt",
+        ],
+    );
+    session.send(b"\r");
+    let raw = session.finish();
+    let text = String::from_utf8_lossy(&raw);
+    assert!(text.contains('◆') && !text.contains("[ ] safe"), "{text}");
+    for name in ["ticked", r"un\nticked"] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains("[ ] ticked") && line.contains(&format!("/{name}"))),
+            "{text}"
+        );
+    }
+    assert!(!safe.exists() && feature.join("new").exists(), "{text}");
+    assert!(moved.join("outside").exists(), "{text}");
+    assert!(gone.join("unique").exists(), "{text}");
+    assert!(changed.join("mine").exists(), "{text}");
+    assert_eq!(
+        fs::read_to_string(hidden.join("file.txt")).unwrap(),
+        "after the prompt"
+    );
+    assert!(published.exists() && !ticked.exists(), "{text}");
+    assert!(unticked.join("mine").exists(), "{text}");
+    assert!(
+        admin.exists() && local_branch_exists(&work, "missing"),
+        "{text}"
+    );
+    assert!(kept_late.exists(), "{text}");
+}
+
+#[test]
+fn wt_prune_preserves_a_paused_rebases_autostash() {
+    let (_bare, parent, work) = setup_with_parent();
+    let path = add_worktree(&work, &parent, "topic");
+    commit_in(&path, "topic", "topic");
+    fs::write(path.join("file.txt"), "unsaved").unwrap();
+    commit_in(&work, "main", "advance");
+    git(
+        &path,
+        &[
+            "-c",
+            r#"sequence.editor=sh -c 'echo break > "$1"' -"#,
+            "rebase",
+            "-i",
+            "--autostash",
+            "main",
+        ],
+    );
+    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        output.status.success() && path.exists(),
+        "{}",
+        stderr_str(&output)
+    );
+    git(&path, &["rebase", "--abort"]);
+    assert_eq!(
+        fs::read_to_string(path.join("file.txt")).unwrap(),
+        "unsaved"
+    );
+}
+
+#[test]
+fn wt_prune_keeps_a_missing_branch_published_only_in_the_main_config() {
+    let (_bare, parent, work) = setup_with_parent();
+    let caller = add_worktree(&work, &parent, "caller");
+    let topic = add_worktree(&work, &parent, "topic");
+    commit_in(&topic, "unique", "only on topic");
+    git(&topic, &["push", "origin", "topic"]);
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
+    git(
+        &work,
+        &["config", "--worktree", "branch.topic.remote", "origin"],
+    );
+    git(
+        &work,
+        &[
+            "config",
+            "--worktree",
+            "branch.topic.merge",
+            "refs/heads/topic",
+        ],
+    );
+    fs::remove_dir_all(topic).unwrap();
+
+    let output = perch_args(&caller, &["wt", "prune"]);
+    assert!(
+        output.status.success() && local_branch_exists(&work, "topic"),
+        "{}",
+        stderr_str(&output)
+    );
+}
+
+#[test]
+fn wt_prune_keeps_a_worktree_whose_remote_goes_through_a_helper() {
+    let (bare, parent, work) = setup_with_parent();
+    git(&work, &["config", "protocol.ext.allow", "always"]);
+    let url = format!("ext::git %s {}", bare.path().display());
+    git(&work, &["config", "remote.origin.url", &url]);
+    let topic = add_worktree(&work, &parent, "topic");
+    git(&topic, &["push", "-u", "origin", "topic"]);
+    git(bare.path(), &["branch", "-D", "topic"]);
+
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let tracking = stdout_str(&git(&work, &["for-each-ref", "refs/remotes/origin/topic"]));
+    assert!(
+        preview.status.success()
+            && tracking.is_empty()
+            && !stderr_str(&preview).contains("Would remove"),
+        "{}",
+        stderr_str(&preview)
+    );
+}
+
+#[test]
+fn wt_prune_keeps_a_topic_whose_own_worktree_config_keeps_it_or_fetches_from_elsewhere() {
+    let (bare, parent, work) = setup_with_parent();
+    // Both URLs reach their repositories through Git's `.git` suffix fallback, so neither path exists.
+    let remote = parent.path().join("remote");
+    let fork = parent.path().join("remote ");
+    std::os::unix::fs::symlink(bare.path(), parent.path().join("remote.git")).unwrap();
+    git(&work, &["init", "--bare", "../remote .git"]);
+    let caller = add_worktree(&work, &parent, "caller");
+    let gone = add_worktree(&work, &parent, "gone");
+    let held = add_worktree(&work, &parent, "held");
+    let kept = add_worktree(&work, &parent, "kept");
+    let late = add_worktree(&work, &parent, "late");
+    let topic = add_worktree(&work, &parent, "topic");
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
+    git(&work, &["config", "--unset", "remote.origin.url"]);
+    let set_url = |checkout: &Path, url: &Path| {
+        let url = url.to_str().unwrap();
+        git(
+            checkout,
+            &["config", "--worktree", "remote.origin.url", url],
+        );
+    };
+    for checkout in [&work, &caller, &gone, &held, &kept, &late] {
+        set_url(checkout, &remote);
+    }
+    set_url(&topic, &fork);
+    git(&topic, &["push", "-u", "origin", "topic"]);
+    for branch in ["gone", "held", "kept", "late"] {
+        git(&work, &["push", "-u", "origin", branch]);
+        git(&work, &["push", "origin", "--delete", branch]);
+    }
+    git(&kept, &["config", "--worktree", "perch.keep", "kept"]);
+    git(&work, &["config", "--worktree", "perch.keep", "held"]);
+
+    git(&late, &["config", "--worktree", "perch.keep", "late"]);
+
+    let preview = perch_args(&caller, &["wt", "prune", "--dry-run"]);
+    let output = perch_args(&caller, &["wt", "prune", "--force"]);
+    assert!(
+        output.status.success()
+            && !gone.exists()
+            && [(&held, "held"), (&kept, "kept"), (&topic, "topic")]
+                .iter()
+                .all(|(path, branch)| path.exists() && local_branch_exists(&work, branch)),
+        "{}",
+        stderr_str(&output)
+    );
+    let removals = stderr_str(&preview);
+    let removals: Vec<_> = removals
+        .lines()
+        .filter(|line| line.starts_with("Would remove"))
+        .collect();
+    assert!(
+        preview.status.success() && removals.len() == 1 && removals[0].contains("gone"),
+        "{}",
+        stderr_str(&preview)
+    );
+
+    git(&late, &["config", "--worktree", "--unset", "perch.keep"]);
+    set_url(&work, &fork);
+    let preview = perch_args(&caller, &["wt", "prune", "--dry-run"]);
+    assert!(
+        preview.status.success() && !stderr_str(&preview).contains("Would remove"),
+        "{}",
+        stderr_str(&preview)
+    );
+}
+
+#[test]
+fn wt_prune_never_fetches_into_local_branches() {
+    let (bare, parent, work) = setup_with_parent();
+    let topic = add_worktree(&work, &parent, "topic");
+    git(&topic, &["push", "-u", "origin", "topic"]);
+    git(bare.path(), &["branch", "-D", "topic"]);
+    let archived = add_worktree(&work, &parent, "archived");
+    git(&work, &["config", "branch.archived.remote", "origin"]);
+    git(
+        &work,
+        &["config", "branch.archived.merge", "refs/tags/archived"],
+    );
+    let linked = add_worktree(&work, &parent, "linked");
+    git(&linked, &["push", "-u", "origin", "linked"]);
+    git(
+        &work,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/linked",
+            "refs/remotes/origin/missing",
+        ],
+    );
+    git(&work, &["branch", "release/kept"]);
+    git(&work, &["config", "perch.keep", "release/kept"]);
+    for spec in [
+        "+refs/heads/alias:refs/remotes/origin/alias",
+        "+refs/heads/release/*:refs/Heads/release/*",
+        "+refs/tags/*:refs/tags/*",
+    ] {
+        git(&work, &["config", "--add", "remote.origin.fetch", spec]);
+    }
+    git(&work, &["branch", "victim"]);
+    let victim = |work: &Path| git(work, &["rev-parse", "victim"]).stdout;
+    let before = victim(&work);
+    commit_in(&work, "alias.txt", "alias commit");
+    git(&work, &["push", "origin", "HEAD:refs/heads/alias"]);
+    git(
+        &work,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/alias",
+            "refs/heads/victim",
+        ],
+    );
+    let output = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&output);
+    assert!(
+        text.contains("fetch failed") && victim(&work) == before,
+        "{text}"
+    );
+    git(
+        &work,
+        &["symbolic-ref", "--delete", "refs/remotes/origin/alias"],
+    );
+    let lossy_refspec = |action: &[&str]| {
+        let status = git_command()
+            .current_dir(&work)
+            .arg("config")
+            .args(action)
+            .arg("remote.origin.fetch")
+            .arg(OsStr::from_bytes(
+                b"+refs/heads/team-\xff/*:refs/remotes/origin/*",
+            ))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    lossy_refspec(&["--add"]);
+    let output = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&output);
+    assert!(
+        text.contains("not valid UTF-8") && !text.contains("Would remove topic"),
+        "{text}"
+    );
+    lossy_refspec(&["--fixed-value", "--unset"]);
+    for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"]] {
+        let output = perch_args(&work, args);
+        assert!(
+            output.status.success() && local_branch_exists(&work, "release/kept"),
+            "{}",
+            stderr_str(&output)
+        );
+    }
+    assert!(!topic.exists() && archived.exists() && linked.exists());
+    add_bare_remote(parent.path(), &work, "fork");
+    git(&work, &["config", "remotes.both", "origin fork"]);
+    git(&work, &["config", "branch.main.remote", "both"]);
+    let output = perch_args(&work, &["wt", "prune"]);
+    let text = stderr_str(&output);
+    assert!(
+        text.contains("prune requires a single remote")
+            && local_branch_exists(&work, "release/kept"),
+        "{text}"
+    );
+}
+
+#[test]
+fn wt_prune_requires_a_successful_fetch_covering_the_upstream_to_treat_it_as_gone() {
+    let (bare, parent, work) = setup_with_parent();
+    add_bare_remote(parent.path(), &work, "fork");
+    let path = add_worktree(&work, &parent, "topic");
+    git(&path, &["push", "-u", "fork", "topic"]);
+    git(&work, &["branch", "-dr", "fork/topic"]);
+    let output = perch_args(&work, &["wt", "prune"]);
+    assert!(
+        output.status.success() && path.exists(),
+        "{}",
+        stderr_str(&output)
+    );
+    git(&work, &["config", "branch.main.remote", "fork"]);
+    git(
+        &work,
+        &["config", "--add", "remote.fork.fetch", "^refs/heads/top*"],
+    );
+    let excluded = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        excluded.status.success() && path.exists(),
+        "{}",
+        stderr_str(&excluded)
+    );
+    git(&work, &["config", "--unset", "remote.fork.fetch", "^\\^"]);
+    git(&parent.path().join("fork.git"), &["branch", "-D", "topic"]);
+    let unreachable = parent.path().join("unreachable.git");
+    git(
+        &work,
+        &["remote", "set-url", "fork", unreachable.to_str().unwrap()],
+    );
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        preview.status.success() && text.contains("Would keep") && text.contains("fetch failed"),
+        "{text}"
+    );
+    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        output.status.success() && path.exists(),
+        "{}",
+        stderr_str(&output)
+    );
+
+    // Git refuses to update a shallow root, yet the fetch exits 0.
+    let source = parent.path().join("source");
+    git(
+        parent.path(),
+        &[
+            "clone",
+            bare.path().to_str().unwrap(),
+            source.to_str().unwrap(),
+        ],
+    );
+    git(&source, &["switch", "-c", "deep"]);
+    commit_in(&source, "first.txt", "first");
+    commit_in(&source, "second.txt", "second");
+    let mirror = parent.path().join("mirror.git");
+    git(
+        parent.path(),
+        &[
+            "clone",
+            "--bare",
+            "--depth",
+            "1",
+            "--no-single-branch",
+            &format!("file://{}", source.display()),
+            mirror.to_str().unwrap(),
+        ],
+    );
+    git(
+        &work,
+        &["remote", "add", "mirror", mirror.to_str().unwrap()],
+    );
+    git(&work, &["config", "branch.main.remote", "mirror"]);
+    add_worktree(&work, &parent, "deep");
+    git(&work, &["config", "branch.deep.remote", "mirror"]);
+    git(&work, &["config", "branch.deep.merge", "refs/heads/deep"]);
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        text.contains("shallow roots") && !text.contains("Would remove deep"),
+        "{text}"
+    );
+}
+
+#[test]
+fn wt_prune_keeps_unmerged_work_when_the_main_checkout_is_unborn() {
+    let (bare, parent, work) = setup_with_parent();
+    let topic = add_worktree(&work, &parent, "topic");
+    commit_in(&topic, "unique", "only here");
+    git(&topic, &["push", "-u", "origin", "topic"]);
+    git(bare.path(), &["branch", "-D", "topic"]);
+    git(&work, &["switch", "--orphan", "new-main"]);
+    for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"][..]] {
+        let output = perch_args(&work, args);
+        assert!(
+            output.status.success() && topic.exists() && stderr_str(&output).contains('↑'),
+            "{}",
+            stderr_str(&output)
+        );
+    }
+}
+
+#[test]
+fn wt_prune_spares_a_replacement_repository_even_when_forced() {
+    let (_bare, parent, work) = setup_with_parent();
+    let replaced = add_worktree(&work, &parent, "replaced");
+    commit_in(&work, "advance", "advance the anchor");
+    fs::remove_dir_all(&replaced).unwrap();
+    git(&work, &["init", "-b", "main", replaced.to_str().unwrap()]);
+    commit_in(&replaced, "only", "unrelated work");
+
+    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        output.status.success() && replaced.join("only").exists(),
+        "{}",
+        stderr_str(&output)
+    );
+}
+
+#[test]
+fn wt_prune_never_deletes_a_branch_named_like_a_lossy_decoding() {
+    let (_bare, parent, work) = setup_with_parent();
+    let path = add_worktree_detached(&work, parent.path(), "missing");
+    let admin = git(&path, &["rev-parse", "--absolute-git-dir"]);
+    git(&work, &["branch", "a\u{fffd}"]);
+    let head = Path::new(stdout_str(&admin).trim()).join("HEAD");
+    fs::write(head, b"ref: refs/heads/a\xff\n").unwrap();
+    fs::remove_dir_all(path).unwrap();
+
+    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        local_branch_exists(&work, "a\u{fffd}"),
+        "{}",
+        stderr_str(&output)
+    );
+}
+
+#[test]
+fn wt_prune_keeps_missing_worktrees_with_risky_indexes_submodule_repositories_or_private_refs() {
+    let (_bare, parent, work) = setup_with_parent();
+    let private = add_worktree_detached(&work, parent.path(), "private");
+    commit_in(&private, "only", "private commit");
+    git(&private, &["update-ref", "refs/worktree/mine", "HEAD"]);
+    git(&private, &["switch", "--detach", "HEAD^"]);
+    fs::remove_dir_all(private).unwrap();
+    let (_source, path) = add_worktree_with_initialized_submodule(&work, &parent);
+    commit_in(&path.join("module"), "only", "unpublished");
+    fs::remove_dir_all(path).unwrap();
+    let staged = add_worktree(&work, &parent, "staged");
+    fs::write(staged.join("only"), "staged data").unwrap();
+    git(&staged, &["add", "only"]);
+    let offline = parent.path().join("offline");
+    fs::rename(&staged, &offline).unwrap();
+    let unseen = add_worktree(&work, &parent, "unseen");
+    git(&unseen, &["update-index", "--assume-unchanged", "file.txt"]);
+    fs::write(unseen.join("file.txt"), "mine").unwrap();
+    fs::rename(&unseen, parent.path().join("away")).unwrap();
+    commit_in(&work, "advance", "advance the anchor");
+    let output = perch_args(&work, &["wt", "prune"]);
+    let text = stderr_str(&output);
+    assert!(
+        text.lines()
+            .any(|line| line.contains("feature") && line.contains('◆')),
+        "{text}"
+    );
+    for name in ["staged", "unseen"] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains(name) && line.contains('●')),
+            "{text}"
+        );
+    }
+    let list = stdout_str(&git(&work, &["worktree", "list"]));
+    git(
+        &work,
+        &[
+            "rev-parse",
+            "--verify",
+            "worktrees/private/refs/worktree/mine",
+        ],
+    );
+    assert!(
+        list.contains("feature") && list.contains("staged") && list.contains("unseen"),
+        "{list}"
+    );
+    let mut session = PtySession::spawn(perch_pty_command(&work, &["wt", "prune"]));
+    session.wait_for("[ ] staged (missing)");
+    session.send(b"\x1b[B ");
+    session.wait_for("[x] staged (missing)");
+    fs::rename(offline, &staged).unwrap();
+    fs::write(staged.join("unsaved"), "mine").unwrap();
+    session.send(b"\r");
+    let output = session.finish();
+    assert!(
+        staged.join("unsaved").exists(),
+        "{}",
+        String::from_utf8_lossy(&output)
     );
 }
 
@@ -2986,6 +3833,7 @@ fn br_rm_refuses_an_unmerged_branch_non_interactively_until_forced() {
     git(work.path(), &["switch", "-c", "feature"]);
     commit_in(work.path(), "feature.txt", "feature work");
     git(work.path(), &["switch", "main"]);
+    git(work.path(), &["tag", "feature"]);
 
     let refused = perch_args(work.path(), &["br", "rm", "feature"]);
 
@@ -4762,7 +5610,9 @@ fn the_next_wt_command_retries_an_exact_recorded_external_trash_path() {
     let record = reclamation_record("ready", &original, &trash);
     git(&work, &["config", "--add", RECLAMATION_KEY, &record]);
 
-    let output = perch_args(&work, &["wt", "ls"]);
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    assert!(preview.status.success() && trash.exists());
+    let output = perch_args(&work, &["wt", "prune"]);
 
     assert!(output.status.success(), "stderr: {}", stderr_str(&output));
     assert!(
@@ -5506,7 +6356,7 @@ fn wt_rm_proves_against_the_main_worktrees_remote() {
 #[test]
 fn stale_cleanup_proves_against_the_main_worktrees_remote() {
     let (_bare, parent, work) = setup_with_parent();
-    squash_merged_fork_worktree(parent.path(), &work);
+    let feature = squash_merged_fork_worktree(parent.path(), &work);
     let side = parent.path().join("worktrees").join("repo").join("side");
     git(
         &work,
@@ -5520,6 +6370,26 @@ fn stale_cleanup_proves_against_the_main_worktrees_remote() {
         ],
     );
     git(&side, &["push", "-u", "fork", "side"]);
+
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
+    git(
+        &work,
+        &["config", "--worktree", "branch.main.remote", "fork"],
+    );
+    for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"][..]] {
+        let output = perch_args(&side, args);
+        let text = stderr_str(&output);
+        assert!(output.status.success() && feature.exists(), "{text}");
+        assert!(
+            text.lines()
+                .any(|line| line.contains("feature") && line.contains('↑')),
+            "{text}"
+        );
+    }
+    git(
+        &work,
+        &["config", "--worktree", "--unset", "branch.main.remote"],
+    );
 
     let text = String::from_utf8_lossy_owned(drive_multi_select_prompt(
         &side,
@@ -6469,6 +7339,11 @@ fn land_two_edits(work: &Path, landing: Landing) {
             return;
         }
         Landing::SquashThenRevertHalf => {
+            edit_line(work, 9, "9m");
+            git(
+                work,
+                &["commit", "-am", "change the blob outside the patch context"],
+            );
             git(work, &["merge", "--squash", "feature"]);
             git(work, &["commit", "-m", "squash feature"]);
             edit_line(work, 4, "4");

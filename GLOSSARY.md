@@ -15,7 +15,7 @@ A branch that has outlived its purpose — its work has landed on the **anchor**
 _Avoid_: Dead, old, obsolete
 
 **Ground**:
-The ref fact that put a **Stale** branch on the cleanup prompt. *Tracks anchor, ahead* means it tracks the **anchor**'s counterpart and is ahead of it. *Untracked, tip in anchor* means it has no upstream and its tip is reachable from, but not equal to, the anchor's tip. *Gone* means its upstream was deleted. The facts never overlap: a deleted upstream is read first and is never tested against the anchor. A ground is not a **Risk**. It says why a branch is offered, never what deleting it would destroy, so the picker writes it as words and never draws it as a **Marker**. See [ADR 0004](./docs/adr/0004-a-ground-is-not-a-marker.md).
+The ref fact that put a **Stale** branch on the cleanup prompt. *Tracks anchor, ahead* means it tracks the **anchor**'s counterpart and is ahead of it. *Untracked, tip in anchor* means it has no upstream and its tip is reachable from, but not equal to, the anchor's tip. *Gone* means its upstream was deleted, shown only by a plain ref under `refs/remotes/` that Git confirms missing. The facts never overlap: a deleted upstream is read first and is never tested against the anchor. A ground is not a **Risk**. It says why a branch is offered, never what deleting it would destroy, so the picker writes it as words and never draws it as a **Marker**. See [ADR 0004](./docs/adr/0004-a-ground-is-not-a-marker.md).
 _Avoid_: Reason, cause, landed, merged (reserved for topology, which staleness deliberately does not read)
 
 **Unmerged**:
@@ -27,7 +27,7 @@ A branch whose whole diff against the **anchor** is already in the anchor: under
 _Avoid_: Squashed, duplicate, redundant
 
 **Kept**:
-Held back from the **Stale** cleanup prompt, via `perch.keep` config or by being the remote's default branch. Keeping is about the sweep, not the branch: `br rm` and `wt rm` reach a kept branch like any other, and a kept branch is never drawn differently in a picker. See [ADR 0011](./docs/adr/0011-keeping-is-about-the-sweep.md).
+Held back from `wt prune` and the **Stale** cleanup prompt, via `perch.keep` config or by being the remote's default branch. Keeping is about the sweep, not the branch: `br rm` and `wt rm` reach a kept branch like any other, and a kept branch is never drawn differently in a picker. See [ADR 0011](./docs/adr/0011-keeping-is-about-the-sweep.md).
 _Avoid_: Protected, ignored, excluded
 
 ### Worktrees
@@ -117,7 +117,7 @@ The branch a **Request** proposes to merge. Perch navigates to it as if its name
 _Avoid_: Source branch, PR branch
 
 **Subverb**:
-A word a **Verb** reads before it reads a branch name. `br` reads `rm`; `wt` reads `ls`, `new`, and `rm`, plus the retired `list` and `remove`, which are refused rather than taken for branches. No word after `wt new` is a subverb. See [ADR 0015](./docs/adr/0015-creation-earns-a-subverb.md). Collision is positional: `--` is needed after `br` for a colliding branch, after `wt` for either a colliding branch or a **Worktree directory name** that looks like a subverb or option, and at the top level for a branch matching a **Command word**. Everywhere else the bare name reaches the branch, so `perch list`, `perch br list` and `perch br wt` all work as written.
+A word a **Verb** reads before it reads a branch name. `br` reads `rm`; `wt` reads `ls`, `new`, `prune`, and `rm`, plus the retired `list` and `remove`, which are refused rather than taken for branches. No word after `wt new` is a subverb. See [ADR 0015](./docs/adr/0015-creation-earns-a-subverb.md). Collision is positional: `--` is needed after `br` for a colliding branch, after `wt` for either a colliding branch or a **Worktree directory name** that looks like a subverb or option, and at the top level for a branch matching a **Command word**. Everywhere else the bare name reaches the branch, so `perch list`, `perch br list` and `perch br wt` all work as written.
 _Avoid_: Subcommand, flag, option
 
 **Grammar**:

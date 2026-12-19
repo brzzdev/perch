@@ -2832,31 +2832,36 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
 }
 
 #[test]
-fn wt_prune_respects_the_main_checkouts_merge_attributes_in_a_preview() {
-    let (_bare, parent, work) = setup_with_parent();
-    land_two_edits(&work, Landing::SquashWithAnExtraHunk);
-    let path = parent.path().join("held");
-    git(
-        &work,
-        &["worktree", "add", path.to_str().unwrap(), "feature"],
-    );
-    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
-    let text = stderr_str(&preview);
-    assert!(
-        preview.status.success() && text.contains("Would remove feature"),
-        "{text}"
-    );
-
-    fs::write(work.join(".gitattributes"), "f.txt merge=union\n").unwrap();
-    for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"][..]] {
-        let output = perch_args(&work, args);
-        let text = stderr_str(&output);
-        assert!(output.status.success() && path.exists(), "{text}");
+fn wt_prune_respects_the_main_checkouts_attributes_in_a_preview() {
+    for (landing, attribute) in [
+        (Landing::SquashThenRevertHalf, "-diff"),
+        (Landing::SquashWithAnExtraHunk, "merge=union"),
+    ] {
+        let (_bare, parent, work) = setup_with_parent();
+        land_two_edits(&work, landing);
+        let path = parent.path().join("held");
+        git(
+            &work,
+            &["worktree", "add", path.to_str().unwrap(), "feature"],
+        );
+        let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+        let text = stderr_str(&preview);
         assert!(
-            text.lines()
-                .any(|line| line.contains("feature") && line.contains('↑')),
+            preview.status.success() && text.contains("Would remove feature"),
             "{text}"
         );
+
+        fs::write(work.join(".gitattributes"), format!("f.txt {attribute}\n")).unwrap();
+        for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"][..]] {
+            let output = perch_args(&work, args);
+            let text = stderr_str(&output);
+            assert!(output.status.success() && path.exists(), "{text}");
+            assert!(
+                text.lines()
+                    .any(|line| line.contains("feature") && line.contains('↑')),
+                "{text}"
+            );
+        }
     }
 }
 
@@ -7188,6 +7193,11 @@ fn land_two_edits(work: &Path, landing: Landing) {
             return;
         }
         Landing::SquashThenRevertHalf => {
+            edit_line(work, 9, "9m");
+            git(
+                work,
+                &["commit", "-am", "change the blob outside the patch context"],
+            );
             git(work, &["merge", "--squash", "feature"]);
             git(work, &["commit", "-m", "squash feature"]);
             edit_line(work, 4, "4");

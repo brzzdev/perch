@@ -2147,7 +2147,7 @@ pub enum ProofRef {
 /// The anchor's local copy is asked first, then its remote counterpart: a forge
 /// merge lands on the remote, so a local copy left unpulled has never seen it.
 ///
-/// A preview supplies its own refs and objects but uses the main checkout's merge attributes.
+/// A preview supplies its own refs and objects but uses the main checkout's attributes.
 #[must_use]
 pub fn equivalent_branches(
     dir: Option<&Path>,
@@ -2347,7 +2347,7 @@ fn equivalent_to(dir: Option<&Path>, main: Option<&Path>, anchor: &str, tip: &st
 }
 
 // Use main's identity and attributes while keeping preview objects in the temporary repository.
-fn write_probe(dir: Option<&Path>, main: Option<&Path>, args: &[&str]) -> Option<String> {
+fn run_probe(dir: Option<&Path>, main: Option<&Path>, args: &[&str]) -> Option<String> {
     let mut command = git_cmd(main);
     if dir != main {
         command.env("GIT_OBJECT_DIRECTORY", dir?.join(".git/objects"));
@@ -2380,7 +2380,7 @@ fn patch_landed(
     base: &str,
 ) -> bool {
     let landed = || {
-        let probe = write_probe(
+        let probe = run_probe(
             dir,
             main,
             &[
@@ -2393,8 +2393,7 @@ fn patch_landed(
             ],
         )?;
         let probe = probe.trim();
-        if !run_in(dir, &["cherry", anchor, probe])
-            .ok()?
+        if !run_probe(dir, main, &["cherry", anchor, probe])?
             .lines()
             .next()?
             .starts_with('-')
@@ -2403,12 +2402,12 @@ fn patch_landed(
         }
         // Asked this way round, `-` marks the anchor-side commits whose patch the
         // probe already carries: the landing commits themselves.
-        let matches = run_in(dir, &["cherry", probe, anchor]).ok()?;
-        let wanted = verbatim_patch_id(dir, "diff", &[base, tip])?;
+        let matches = run_probe(dir, main, &["cherry", probe, anchor])?;
+        let wanted = verbatim_patch_id(dir, main, "diff", &[base, tip])?;
         let exact = matches
             .lines()
             .filter_map(|l| l.strip_prefix("- "))
-            .any(|sha| verbatim_patch_id(dir, "show", &[sha]).is_some_and(|id| id == wanted));
+            .any(|sha| verbatim_patch_id(dir, main, "show", &[sha]).is_some_and(|id| id == wanted));
         Some(exact)
     };
     landed().unwrap_or(false)
@@ -2423,11 +2422,16 @@ fn patch_landed(
 /// reads: a textconv driver that renders two files alike would otherwise make an
 /// exact comparison agree about content that differs, which is the whole thing
 /// this comparison exists to catch.
-fn verbatim_patch_id(dir: Option<&Path>, command: &str, rest: &[&str]) -> Option<String> {
+fn verbatim_patch_id(
+    dir: Option<&Path>,
+    main: Option<&Path>,
+    command: &str,
+    rest: &[&str],
+) -> Option<String> {
     let mut args = vec![command];
     args.extend(UNSHRINKABLE);
     args.extend(rest);
-    let diff = run_in(dir, &args).ok()?;
+    let diff = run_probe(dir, main, &args)?;
     let output = run_with_stdin(dir, &["patch-id", "--verbatim"], diff.as_bytes()).ok()?;
     output.split_whitespace().next().map(str::to_string)
 }
@@ -2541,7 +2545,7 @@ fn merge_adds_nothing(
         }
         // ADR 0005 has why each of these is pinned.
         let merge_base = format!("--merge-base={base}");
-        let merged = write_probe(
+        let merged = run_probe(
             dir,
             main,
             &[

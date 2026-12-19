@@ -380,6 +380,10 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
     {
         return FetchOutcome::Failed("prune requires a single remote".into());
     }
+    // A lossily decoded name can't be told apart from another remote's.
+    if remote.contains(char::REPLACEMENT_CHARACTER) {
+        return FetchOutcome::Failed(format!("remote {remote} may not be valid UTF-8"));
+    }
     let key = format!("remote.{remote}.fetch");
     let configured: Vec<&str> = config
         .iter()
@@ -440,7 +444,6 @@ pub fn fetch(dir: Option<&Path>, remote: &str) -> FetchOutcome {
     fetch_with(command, RefusedUpdate::Passes)
 }
 
-/// Retry once when a concurrent fetch of the same remote won the ref lock.
 /// Whether a fetch fails when Git refuses a ref update, such as a shallow root, yet exits 0.
 #[derive(Clone, Copy)]
 enum RefusedUpdate {
@@ -448,6 +451,7 @@ enum RefusedUpdate {
     Passes,
 }
 
+/// Retry once when a concurrent fetch of the same remote won the ref lock.
 fn fetch_with(mut command: Command, refused: RefusedUpdate) -> FetchOutcome {
     command.env("LC_ALL", "C");
     match fetch_once(&mut command, refused) {
@@ -969,8 +973,8 @@ struct Anchor<'a> {
 /// One `refs/heads/` entry: where the branch points and what it tracks.
 struct BranchRef<'a> {
     tip: &'a str,
-    /// Git's `upstream:track` summary: `ahead 2, behind 1`, `gone`, or empty,
-    /// also when the upstream's absence proves nothing.
+    /// Git's `upstream:track` summary: `ahead 2, behind 1`, `gone`, or empty.
+    /// [`sweep`] empties a `gone` whose absence proves nothing.
     track: &'a str,
     /// The branch this one tracks, as named *on the remote*
     /// (`refs/heads/main`), empty when untracked. Git resolves this itself, so

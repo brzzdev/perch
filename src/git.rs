@@ -414,9 +414,25 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
         }
     }
     std::fs::write(git_dir.join("objects/info/alternates"), objects)?;
-    let shallow = common_dir()?.join("shallow");
-    if shallow.try_exists()? {
-        std::fs::copy(shallow, git_dir.join("shallow"))?;
+    let common = common_dir()?;
+    for (variable, name) in [
+        ("GIT_GRAFT_FILE", "info/grafts"),
+        ("GIT_SHALLOW_FILE", "shallow"),
+    ] {
+        let source = match std::env::var_os(variable) {
+            None => common.join(name),
+            Some(path) if path.is_empty() => continue,
+            Some(path) if Path::new(&path).is_absolute() => PathBuf::from(path),
+            Some(path) => repository_root()?.join(path),
+        };
+        match source.metadata() {
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => return Err(error.into()),
+            Ok(metadata) if !metadata.is_file() => continue,
+            Ok(_) => {}
+        }
+        std::fs::create_dir_all(git_dir.join("info"))?;
+        std::fs::copy(source, git_dir.join(name))?;
     }
     let refs = run(&[
         "for-each-ref",
@@ -1317,6 +1333,12 @@ pub(crate) struct Prune {
     pub worktrees: Vec<Worktree>,
 }
 
+fn repository_root() -> AppResult<PathBuf> {
+    let root = run(&["rev-parse", "--show-toplevel"])
+        .or_else(|_| run(&["rev-parse", "--absolute-git-dir"]))?;
+    Ok(PathBuf::from(root.strip_suffix('\n').unwrap_or(&root)))
+}
+
 impl Prune {
     pub(crate) fn start(preview: Option<&Path>, shell: &Path, cwd: &Path) -> AppResult<Self> {
         let protected = [
@@ -1324,12 +1346,10 @@ impl Prune {
             Directory::open(cwd.to_owned())?,
         ];
         let remote = current_remote(None, current_branch(None)?.as_deref());
-        let root = run(&["rev-parse", "--show-toplevel"])
-            .or_else(|_| run(&["rev-parse", "--absolute-git-dir"]))?;
-        let root = Path::new(root.trim_end_matches('\n'));
+        let root = repository_root()?;
         let config = config_entries(None);
-        let url = fetch_url(None, root, &remote);
-        let fetch = prune_fetch(preview, &remote, root, &config);
+        let url = fetch_url(None, &root, &remote);
+        let fetch = prune_fetch(preview, &remote, &root, &config);
         let worktrees = worktree_list()?;
         let main = worktrees
             .first()

@@ -3228,6 +3228,27 @@ fn wt_prune_keeps_a_missing_branch_published_only_in_the_main_config() {
 }
 
 #[test]
+fn wt_prune_keeps_a_worktree_whose_remote_goes_through_a_helper() {
+    let (bare, parent, work) = setup_with_parent();
+    git(&work, &["config", "protocol.ext.allow", "always"]);
+    let url = format!("ext::git %s {}", bare.path().display());
+    git(&work, &["config", "remote.origin.url", &url]);
+    let topic = add_worktree(&work, &parent, "topic");
+    git(&topic, &["push", "-u", "origin", "topic"]);
+    git(bare.path(), &["branch", "-D", "topic"]);
+
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let tracking = stdout_str(&git(&work, &["for-each-ref", "refs/remotes/origin/topic"]));
+    assert!(
+        preview.status.success()
+            && tracking.is_empty()
+            && !stderr_str(&preview).contains("Would remove"),
+        "{}",
+        stderr_str(&preview)
+    );
+}
+
+#[test]
 fn wt_prune_keeps_a_topic_whose_own_worktree_config_keeps_it_or_fetches_from_elsewhere() {
     let (bare, parent, work) = setup_with_parent();
     // Both URLs reach their repositories through Git's `.git` suffix fallback, so neither path exists.

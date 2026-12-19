@@ -808,13 +808,14 @@ fn git_at(git_dir: &Path) -> Command {
     git
 }
 
-/// `url` with a path joined to `root`, `None` where it may have been decoded lossily.
+/// `url` with a path joined to `root`. `None` for a helper, which may resolve its address per
+/// directory, or where the URL may have been decoded lossily.
 fn resolved_url(url: Option<String>, root: &Path) -> Option<String> {
     let url = url.filter(|url| !url.contains(char::REPLACEMENT_CHARACTER))?;
     let path = Path::new(&url).is_absolute()
         || !(names_one_repository(&url) || url.contains("::") || url.contains("://"));
     if !path {
-        return Some(url);
+        return names_one_repository(&url).then_some(url);
     }
     let joined = root.join(&url);
     let joined = joined.to_str()?;

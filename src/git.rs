@@ -796,15 +796,18 @@ pub fn remote_url(dir: Option<&Path>, remote: &str) -> Option<String> {
     Some(url.strip_suffix('\n').unwrap_or(&url).to_string())
 }
 
-/// [`remote_url`] with a path joined to `root` and resolved where it exists, so only one
-/// repository's spellings compare equal. `None` where the URL may have been decoded lossily.
+/// [`remote_url`] with a path joined to `root`, `None` where it may have been decoded lossily.
 fn fetch_url(dir: Option<&Path>, root: &Path, remote: &str) -> Option<String> {
     let url = remote_url(dir, remote).filter(|url| !url.contains(char::REPLACEMENT_CHARACTER))?;
     if !Path::new(&url).is_absolute() && names_one_repository(&url) {
         return Some(url);
     }
     let joined = root.join(url);
-    let resolved = joined.canonicalize().unwrap_or(joined);
+    // Git adds suffixes like `.git` to the last component as written, so only its parent resolves.
+    let resolved = match (joined.parent().map(Path::canonicalize), joined.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => joined,
+    };
     resolved.to_str().map(String::from)
 }
 
@@ -1210,8 +1213,9 @@ impl Prune {
         let remote = current_remote(None, current_branch(None)?.as_deref());
         let root = run(&["rev-parse", "--show-toplevel"])
             .or_else(|_| run(&["rev-parse", "--absolute-git-dir"]))?;
-        let root = PathBuf::from(root.trim_end());
+        let root = PathBuf::from(root.strip_suffix('\n').unwrap_or(&root));
         let config = config_entries(None);
+        let url = fetch_url(None, &root, &remote);
         let fetch = prune_fetch(&remote, &config);
         let worktrees = worktree_list()?;
         let main = worktrees
@@ -1225,8 +1229,8 @@ impl Prune {
             main,
             protected: [shell, cwd],
             registrations: HashMap::new(),
-            url: fetch_url(None, &root, &remote),
             remote,
+            url,
             worktrees,
         })
     }
@@ -1237,14 +1241,16 @@ impl Prune {
         let Some(branch) = wt.branch.as_deref() else {
             return true;
         };
-        let fetch = format!("remote.{}.fetch", self.remote);
+        let remote = |field: &str| format!("remote.{}.{field}", self.remote);
+        let transport = [remote("fetch"), remote("uploadpack"), remote("vcs")];
         let relevant = |entry: &&String| {
             let key = config_key(entry);
-            key == fetch
+            matches!(key, "core.gitproxy" | "core.sshcommand")
+                || transport.iter().any(|field| field == key)
                 || (key == "perch.keep" && config_value(entry) == Some(branch))
                 || matches!(branch_config_key(key), Some((name, "merge" | "remote")) if name == branch)
         };
-        let alike = |other: &Vec<String>| {
+        let alike = |other: &[String]| {
             !other.is_empty()
                 && other
                     .iter()

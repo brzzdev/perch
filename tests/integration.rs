@@ -3204,16 +3204,24 @@ fn wt_prune_keeps_a_missing_branch_published_only_in_the_main_config() {
 #[test]
 fn wt_prune_keeps_a_topic_whose_own_worktree_config_keeps_it_or_fetches_from_elsewhere() {
     let (bare, parent, work) = setup_with_parent();
-    // Git finds both repositories through its `.git` suffix fallback, so neither URL is a path.
+    // Both URLs reach their repositories through Git's `.git` suffix fallback, so neither path exists.
     let remote = parent.path().join("remote");
     let fork = parent.path().join("remote ");
     std::os::unix::fs::symlink(bare.path(), parent.path().join("remote.git")).unwrap();
     git(&work, &["init", "--bare", "../remote .git"]);
+    let caller = add_worktree(&work, &parent, "caller");
+    let held = add_worktree(&work, &parent, "held");
     let kept = add_worktree(&work, &parent, "kept");
     let topic = add_worktree(&work, &parent, "topic");
     git(&work, &["config", "extensions.worktreeConfig", "true"]);
     git(&work, &["config", "--unset", "remote.origin.url"]);
-    for (checkout, url) in [(&work, &remote), (&kept, &remote), (&topic, &fork)] {
+    for (checkout, url) in [
+        (&work, &remote),
+        (&caller, &remote),
+        (&held, &remote),
+        (&kept, &remote),
+        (&topic, &fork),
+    ] {
         git(
             checkout,
             &[
@@ -3225,15 +3233,18 @@ fn wt_prune_keeps_a_topic_whose_own_worktree_config_keeps_it_or_fetches_from_els
         );
     }
     git(&topic, &["push", "-u", "origin", "topic"]);
-    git(&kept, &["push", "-u", "origin", "kept"]);
-    git(&work, &["push", "origin", "--delete", "kept"]);
+    for branch in ["held", "kept"] {
+        git(&work, &["push", "-u", "origin", branch]);
+        git(&work, &["push", "origin", "--delete", branch]);
+    }
     git(&kept, &["config", "--worktree", "perch.keep", "kept"]);
+    git(&work, &["config", "--worktree", "perch.keep", "held"]);
 
-    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
-    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    let preview = perch_args(&caller, &["wt", "prune", "--dry-run"]);
+    let output = perch_args(&caller, &["wt", "prune", "--force"]);
     assert!(
         output.status.success()
-            && [(&kept, "kept"), (&topic, "topic")]
+            && [(&held, "held"), (&kept, "kept"), (&topic, "topic")]
                 .iter()
                 .all(|(path, branch)| path.exists() && local_branch_exists(&work, branch)),
         "{}",

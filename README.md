@@ -336,7 +336,7 @@ autoload -Uz compinit && compinit
 
 ## Cleaning up stale branches
 
-After a switch, `perch` offers to delete branches that have outlived their purpose — those whose work has landed on your default branch, and those whose upstream has been deleted. Nothing is judged against the worktree you happen to be standing in: the default branch is the yardstick. A branch you just created and haven't committed to isn't offered, unless you cut it from a default branch that was itself ahead of or behind its remote, in which case it borrows that branch's position and can be — see [ADR 0002](docs/adr/0002-staleness-is-anchored-to-the-default-branch.md) for why no amount of ref-reading tells the two apart. A branch checked out in another worktree appears here too, annotated with the worktree that holds it; deleting it removes that worktree as well:
+After a switch, `perch` offers to delete branches that have outlived their purpose — those whose work has landed on your default branch, and those whose upstream has been deleted, which only a missing plain ref under `refs/remotes/` shows. Nothing is judged against the worktree you happen to be standing in: the default branch is the yardstick. A branch you just created and haven't committed to isn't offered, unless you cut it from a default branch that was itself ahead of or behind its remote, in which case it borrows that branch's position and can be — see [ADR 0002](docs/adr/0002-staleness-is-anchored-to-the-default-branch.md) for why no amount of ref-reading tells the two apart. A branch checked out in another worktree appears here too, annotated with the worktree that holds it; deleting it removes that worktree as well:
 
 ```
 ? Delete stale branches (space to toggle, →/← all/none)

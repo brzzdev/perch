@@ -363,37 +363,32 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
         return FetchOutcome::Failed("prune requires a single remote".into());
     }
     let key = format!("remote.{remote}.fetch");
-    // Naming the remote-tracking refspecs keeps Git from fetching or pruning anything else.
-    let mut refspecs = Vec::new();
-    for spec in config
+    // Naming only the remote-tracking refspecs keeps Git from writing any other ref.
+    let refspecs: Vec<&str> = config
         .iter()
         .filter(|entry| config_key(entry) == key)
         .filter_map(|entry| config_value(entry))
-    {
-        let (source, dest) = spec
-            .trim_start_matches('+')
-            .split_once(':')
-            .unwrap_or((spec, ""));
-        if spec.starts_with('^')
-            || dest.starts_with("refs/remotes/")
-            || dest.starts_with("remotes/")
-        {
-            refspecs.push(spec);
-            continue;
-        }
-        // Tags and notes are never a branch's upstream, and a bare source writes no ref.
-        if dest.is_empty()
-            || ["refs/notes/", "refs/tags/", "tags/"]
-                .iter()
-                .any(|prefix| source.starts_with(prefix))
-        {
-            continue;
-        }
-        // Skipping such a mapping would leave its branches looking gone.
-        return FetchOutcome::Failed(format!("{key} maps branches outside remote-tracking refs"));
-    }
+        .filter(|spec| {
+            spec.starts_with('^')
+                || spec
+                    .split_once(':')
+                    .is_some_and(|(_, dest)| dest.starts_with("refs/remotes/"))
+        })
+        .collect();
     if refspecs.iter().all(|spec| spec.starts_with('^')) {
         return FetchOutcome::Failed(format!("{key} maps nothing to remote-tracking refs"));
+    }
+    // Git writes through a symbolic ref, so one leading outside would move that ref.
+    match run(&["for-each-ref", "--format=%(symref)", "refs/remotes/"]) {
+        Ok(targets)
+            if targets
+                .lines()
+                .all(|target| target.is_empty() || target.starts_with("refs/remotes/")) => {}
+        _ => {
+            return FetchOutcome::Failed(
+                "a remote-tracking ref points outside refs/remotes".into(),
+            );
+        }
     }
     let mut command = git_cmd(None);
     // Automatic maintenance can prune missing registrations before we inspect their indexes.
@@ -939,6 +934,8 @@ struct BranchRef<'a> {
     /// it holds for remote names that contain a `/`.
     upstream_branch: &'a str,
     upstream_remote: &'a str,
+    /// The local ref the upstream is fetched into (`refs/remotes/origin/main`).
+    upstream_ref: &'a str,
     /// Git's `upstream:track` summary: `ahead 2, behind 1`, `gone`, or empty.
     track: &'a str,
 }
@@ -983,7 +980,7 @@ fn read_branch_refs() -> AppResult<String> {
     run(&[
         "for-each-ref",
         "--format=%(refname:strip=2)%09%(objectname)%09%(upstream:remoteref)%09\
-         %(upstream:track,nobracket)%09%(upstream:remotename)",
+         %(upstream:track,nobracket)%09%(upstream:remotename)%09%(upstream)",
         "refs/heads/",
     ])
 }
@@ -1003,6 +1000,7 @@ fn branch_refs(refs_output: &str) -> HashMap<&str, BranchRef<'_>> {
                     tip,
                     upstream_branch,
                     upstream_remote: parts.next().unwrap_or(""),
+                    upstream_ref: parts.next().unwrap_or(""),
                     track,
                 },
             ))
@@ -1265,8 +1263,10 @@ fn sweep(remote: &str, fetch: Option<&FetchOutcome>) -> AppResult<Sweep> {
         let refspecs = config_values(&format!("remote.{remote}.fetch"));
         protected.extend(unfetched.into_iter().map(str::to_owned));
         for (name, branch) in refs {
+            // wt prune fetches only into refs/remotes, so only those refs can prove an upstream gone.
             let published = if branch.gone() {
-                branch.upstream_remote != remote
+                !branch.upstream_ref.starts_with("refs/remotes/")
+                    || branch.upstream_remote != remote
                     || !matches!(fetch, FetchOutcome::Ok)
                     || refspecs
                         .iter()

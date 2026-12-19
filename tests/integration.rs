@@ -3181,29 +3181,52 @@ fn wt_prune_never_fetches_into_local_branches() {
     let topic = add_worktree(&work, &parent, "topic");
     git(&topic, &["push", "-u", "origin", "topic"]);
     git(bare.path(), &["branch", "-D", "topic"]);
+    let archived = add_worktree(&work, &parent, "archived");
+    git(&work, &["config", "branch.archived.remote", "origin"]);
+    git(
+        &work,
+        &["config", "branch.archived.merge", "refs/tags/archived"],
+    );
     git(&work, &["branch", "release/kept"]);
     git(&work, &["config", "perch.keep", "release/kept"]);
+    for spec in [
+        "+refs/heads/release/*:refs/Heads/release/*",
+        "+refs/tags/*:refs/tags/*",
+    ] {
+        git(&work, &["config", "--add", "remote.origin.fetch", spec]);
+    }
+    git(&work, &["branch", "victim"]);
+    let victim = |work: &Path| git(work, &["rev-parse", "victim"]).stdout;
+    let before = victim(&work);
+    commit_in(&work, "alias.txt", "alias commit");
+    git(&work, &["push", "origin", "HEAD:refs/heads/alias"]);
     git(
         &work,
         &[
-            "config",
-            "--add",
-            "remote.origin.fetch",
-            "+refs/heads/release/*:refs/Heads/release/*",
+            "symbolic-ref",
+            "refs/remotes/origin/alias",
+            "refs/heads/victim",
         ],
     );
-    for args in [&["wt", "prune"][..], &["wt", "prune", "--dry-run"]] {
+    let output = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&output);
+    assert!(
+        text.contains("fetch failed") && victim(&work) == before,
+        "{text}"
+    );
+    git(
+        &work,
+        &["symbolic-ref", "--delete", "refs/remotes/origin/alias"],
+    );
+    for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"]] {
         let output = perch_args(&work, args);
-        let text = stderr_str(&output);
         assert!(
             output.status.success() && local_branch_exists(&work, "release/kept"),
-            "{text}"
-        );
-        assert!(
-            topic.exists() && text.contains("fetch failed") && !text.contains("Would remove"),
-            "{text}"
+            "{}",
+            stderr_str(&output)
         );
     }
+    assert!(!topic.exists() && archived.exists());
     add_bare_remote(parent.path(), &work, "fork");
     git(&work, &["config", "remotes.both", "origin fork"]);
     git(&work, &["config", "branch.main.remote", "both"]);

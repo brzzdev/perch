@@ -903,7 +903,7 @@ fn without_a_default_branch_only_gone_upstreams_are_stale() {
     git(bare.path(), &["branch", "-D", "abandoned"]);
     git(work.path(), &["fetch", "--prune", "origin"]);
 
-    // An upstream outside refs/remotes is never fetched, so its absence proves nothing.
+    // Only a missing plain ref under refs/remotes proves an upstream gone.
     git(work.path(), &["branch", "tagged"]);
     git(work.path(), &["config", "branch.tagged.remote", "origin"]);
     git(

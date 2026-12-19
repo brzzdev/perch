@@ -954,7 +954,7 @@ struct BranchRef<'a> {
     /// The local ref the upstream is fetched into (`refs/remotes/origin/main`).
     upstream_ref: &'a str,
     /// Git's `upstream:track` summary: `ahead 2, behind 1`, `gone`, or empty,
-    /// which [`sweep`] also uses when an upstream's absence proves nothing.
+    /// also when the upstream's absence proves nothing.
     track: &'a str,
 }
 
@@ -1251,7 +1251,8 @@ fn sweep(remote: &str, fetch: Option<&FetchOutcome>) -> AppResult<Sweep> {
     let refs_output = read_branch_refs()?;
     let config_output = read_upstream_config()?;
     let mut refs = branch_refs(&refs_output);
-    // A fetch refreshes only plain refs under refs/remotes, so only their absence proves anything.
+    // Prune fetches only into refs/remotes, never through a symbolic ref, so only a missing plain
+    // ref there proves an upstream gone.
     for branch in refs.values_mut() {
         if branch.gone()
             && (!branch.upstream_ref.starts_with("refs/remotes/")

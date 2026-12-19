@@ -435,14 +435,17 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
     });
     let dir = Some(preview.path());
     let format = run(&["rev-parse", "--show-object-format"])?;
-    run_in(
-        dir,
-        &[
-            "init",
-            "--quiet",
-            "--template=",
-            &format!("--object-format={}", format.trim()),
-        ],
+    output_text(
+        "init",
+        git_cmd(dir)
+            .env("GIT_DEFAULT_REF_FORMAT", "files")
+            .args([
+                "init",
+                "--quiet",
+                "--template=",
+                &format!("--object-format={}", format.trim()),
+            ])
+            .output()?,
     )?;
     let git_dir = preview.path().join(".git");
     let objects = run(&[
@@ -484,7 +487,8 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
         "--format=%(refname) %(objectname) %(symref)",
     ])?;
     run_in(dir, &["config", "core.hooksPath", "/dev/null"])?;
-    let mut updates = String::new();
+    // Packed refs can differ only by case even on a case-insensitive volume.
+    let mut packed = String::new();
     for line in refs.lines() {
         let Some((name, rest)) = line.split_once(' ') else {
             continue;
@@ -493,12 +497,12 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
             continue;
         };
         if target.is_empty() {
-            let _ = writeln!(updates, "update {name} {oid}");
+            let _ = writeln!(packed, "{oid} {name}");
         } else {
             run_in(dir, &["symbolic-ref", name, target])?;
         }
     }
-    run_with_stdin(dir, &["update-ref", "--stdin"], updates.as_bytes())?;
+    std::fs::write(git_dir.join("packed-refs"), packed)?;
     // for-each-ref omits dangling remote HEADs that still name a local anchor.
     for remote in run(&["remote"])?.lines() {
         let name = remote_ref(remote, "HEAD");
@@ -1803,12 +1807,20 @@ pub fn worktree_list_in(dir: Option<&Path>) -> AppResult<Vec<Worktree>> {
 
 // Both status and unforced worktree removal trust assume-unchanged and skip-worktree.
 pub(crate) fn index_hides_files(path: &Path) -> bool {
-    let Ok(output) = git_cmd(Some(path)).args(["ls-files", "-v", "-z"]).output() else {
+    hidden_entries(path, Some(path))
+}
+
+fn hidden_entries(dir: &Path, checkout: Option<&Path>) -> bool {
+    let mut command = git_cmd(Some(dir));
+    if checkout.is_none() {
+        command.arg("--git-dir=.");
+    }
+    let Ok(output) = command.args(["ls-files", "-v", "-z"]).output() else {
         return true;
     };
     !output.status.success() || output.stdout.split(|b| *b == 0).any(|entry| {
         if let Some(name) = entry.strip_prefix(b"S ") {
-            let Ok(name) = std::str::from_utf8(name) else {
+            let (Some(path), Ok(name)) = (checkout, std::str::from_utf8(name)) else {
                 return true;
             };
             return !matches!(path.join(name).symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound);
@@ -1829,6 +1841,7 @@ pub(crate) fn index_dirty(admin: &Path) -> bool {
         ])
         .output()
         .is_ok_and(|output| output.status.success())
+        || hidden_entries(admin, None)
 }
 
 /// True if the worktree at `path` has uncommitted changes (tracked edits or

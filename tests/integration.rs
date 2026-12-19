@@ -2803,6 +2803,10 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
     );
     let subdir = work.join("subdir");
     fs::create_dir(&subdir).unwrap();
+    for tag in ["Release", "release"] {
+        git(&work, &["tag", tag]);
+        git(&work, &["pack-refs", "--all"]);
+    }
     let refs = git(&work, &["show-ref"]).stdout;
     let preview = perch_hooked(&subdir, &["wt", "prune", "--dry-run"]);
     let text = stderr_str(&preview);
@@ -3361,7 +3365,7 @@ fn wt_prune_never_deletes_a_branch_named_like_a_lossy_decoding() {
 }
 
 #[test]
-fn wt_prune_keeps_missing_worktrees_with_staged_files_submodule_repositories_or_private_refs() {
+fn wt_prune_keeps_missing_worktrees_with_risky_indexes_submodule_repositories_or_private_refs() {
     let (_bare, parent, work) = setup_with_parent();
     let private = add_worktree_detached(&work, parent.path(), "private");
     commit_in(&private, "only", "private commit");
@@ -3376,6 +3380,10 @@ fn wt_prune_keeps_missing_worktrees_with_staged_files_submodule_repositories_or_
     git(&staged, &["add", "only"]);
     let offline = parent.path().join("offline");
     fs::rename(&staged, &offline).unwrap();
+    let unseen = add_worktree(&work, &parent, "unseen");
+    git(&unseen, &["update-index", "--assume-unchanged", "file.txt"]);
+    fs::write(unseen.join("file.txt"), "mine").unwrap();
+    fs::rename(&unseen, parent.path().join("away")).unwrap();
     commit_in(&work, "advance", "advance the anchor");
     let output = perch_args(&work, &["wt", "prune"]);
     let text = stderr_str(&output);
@@ -3384,11 +3392,13 @@ fn wt_prune_keeps_missing_worktrees_with_staged_files_submodule_repositories_or_
             .any(|line| line.contains("feature") && line.contains('◆')),
         "{text}"
     );
-    assert!(
-        text.lines()
-            .any(|line| line.contains("staged") && line.contains('●')),
-        "{text}"
-    );
+    for name in ["staged", "unseen"] {
+        assert!(
+            text.lines()
+                .any(|line| line.contains(name) && line.contains('●')),
+            "{text}"
+        );
+    }
     let list = stdout_str(&git(&work, &["worktree", "list"]));
     git(
         &work,
@@ -3399,7 +3409,7 @@ fn wt_prune_keeps_missing_worktrees_with_staged_files_submodule_repositories_or_
         ],
     );
     assert!(
-        list.contains("feature") && list.contains("staged"),
+        list.contains("feature") && list.contains("staged") && list.contains("unseen"),
         "{list}"
     );
     let mut session = PtySession::spawn(perch_pty_command(&work, &["wt", "prune"]));

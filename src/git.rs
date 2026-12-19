@@ -1569,16 +1569,30 @@ impl Worktree {
         Ok(self.reached_by(None, &anchor))
     }
 
+    pub(crate) fn still_registered(&self, admin: &Directory) -> AppResult<bool> {
+        let worktrees = worktree_list()?;
+        let common = common_dir()?.canonicalize()?;
+        Ok(worktrees.contains(self)
+            && admin.unchanged()
+            && self.prune_registration(&common, &worktrees).as_ref() == Some(&admin.path))
+    }
+
     // A registration can outlive its checkout and the path can become a different repository.
     pub(crate) fn prune_registration(&self, common: &Path, worktrees: &[Self]) -> Option<PathBuf> {
-        if self.is_main
-            || self.locked
-            || worktrees
-                .iter()
-                .filter(|other| other.path.starts_with(&self.path))
-                .count()
-                != 1
-        {
+        if self.is_main || self.locked {
+            return None;
+        }
+        let root = self.path.canonicalize().ok();
+        let inside = worktrees.iter().filter(|other| {
+            other.path.starts_with(&self.path)
+                || root.as_ref().is_some_and(|root| {
+                    other
+                        .path
+                        .canonicalize()
+                        .is_ok_and(|path| path.starts_with(root))
+                })
+        });
+        if inside.count() != 1 {
             return None;
         }
         let admin = self.registration(common)?;
@@ -1593,7 +1607,23 @@ impl Worktree {
         ]
         .iter()
         .any(|name| admin.join(name).try_exists().unwrap_or(true));
-        (!in_progress).then_some(admin)
+        if in_progress {
+            return None;
+        }
+        let private_refs = run_in(
+            Some(&admin),
+            &[
+                "--git-dir=.",
+                "for-each-ref",
+                "--count=1",
+                "--format=%(refname)",
+                "refs/bisect",
+                "refs/rewritten",
+                "refs/worktree",
+            ],
+        )
+        .ok()?;
+        private_refs.is_empty().then_some(admin)
     }
 
     fn registration(&self, common: &Path) -> Option<PathBuf> {
@@ -1624,7 +1654,7 @@ impl Worktree {
         (admin.parent()? == registrations && self.registered_at(&admin)).then_some(admin)
     }
 
-    pub(crate) fn registered_at(&self, admin: &Path) -> bool {
+    fn registered_at(&self, admin: &Path) -> bool {
         let Some(registered) = registered_path(admin) else {
             return false;
         };

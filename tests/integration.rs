@@ -2977,6 +2977,10 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
         "{text}"
     );
     assert_eq!(fs::read_to_string(hidden.join("file.txt")).unwrap(), "mine");
+    let outer = add_worktree_detached(&work, parent.path(), "outer");
+    let nested = outer.join("kept");
+    fs::rename(&kept, &nested).unwrap();
+    std::os::unix::fs::symlink(&nested, &kept).unwrap();
     let forced = perch_args(&work, &["wt", "prune", "--force"]);
     assert!(forced.status.success() && !dirty.exists() && !hidden.exists() && kept.exists());
     let branches = branch_listing(&work);
@@ -3319,8 +3323,13 @@ fn wt_prune_never_deletes_a_branch_named_like_a_lossy_decoding() {
 }
 
 #[test]
-fn wt_prune_keeps_missing_worktrees_with_staged_files_or_submodule_repositories() {
+fn wt_prune_keeps_missing_worktrees_with_staged_files_submodule_repositories_or_private_refs() {
     let (_bare, parent, work) = setup_with_parent();
+    let private = add_worktree_detached(&work, parent.path(), "private");
+    commit_in(&private, "only", "private commit");
+    git(&private, &["update-ref", "refs/worktree/mine", "HEAD"]);
+    git(&private, &["switch", "--detach", "HEAD^"]);
+    fs::remove_dir_all(private).unwrap();
     let (_source, path) = add_worktree_with_initialized_submodule(&work, &parent);
     commit_in(&path.join("module"), "only", "unpublished");
     fs::remove_dir_all(path).unwrap();
@@ -3343,6 +3352,14 @@ fn wt_prune_keeps_missing_worktrees_with_staged_files_or_submodule_repositories(
         "{text}"
     );
     let list = stdout_str(&git(&work, &["worktree", "list"]));
+    git(
+        &work,
+        &[
+            "rev-parse",
+            "--verify",
+            "worktrees/private/refs/worktree/mine",
+        ],
+    );
     assert!(
         list.contains("feature") && list.contains("staged"),
         "{list}"

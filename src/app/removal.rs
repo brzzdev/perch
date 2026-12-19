@@ -255,9 +255,10 @@ enum RequestKind {
     Worktrees,
 }
 
+#[derive(Clone, Copy)]
 enum Reclamation<'a> {
     Background,
-    Prune(git::Worktree, &'a git::Directory),
+    Prune(&'a git::Worktree, &'a git::Directory),
     Synchronous,
 }
 
@@ -586,28 +587,21 @@ impl PlannedLocal {
         prune: &'a git::Prune,
         path: &Path,
     ) -> AppResult<Option<Reclamation<'a>>> {
-        let worktrees = git::worktree_list()?;
-        let Some(wt) = worktrees.iter().find(|wt| wt.path == path) else {
-            return Ok(None);
-        };
-        let Some(admin) = wt.prune_registration(&git::common_dir()?.canonicalize()?, &worktrees)
-        else {
+        let Some(wt) = prune.worktrees.iter().find(|wt| wt.path == path) else {
             return Ok(None);
         };
         let Some(registration) = prune.registrations.get(path) else {
             return Ok(None);
         };
-        if !prune.worktrees.contains(wt)
-            || registration.path != admin
-            || !registration.unchanged()
-            || !prune.covers(wt, &admin)
+        if !wt.still_registered(registration)?
+            || !prune.covers(wt, &registration.path)
             || !wt.still_qualifies(&prune.remote, &prune.fetch)?
         {
             return Ok(None);
         }
         if let WorktreeLicense::Shown { dirty, submodules } = self.license.worktree {
             if wt.prunable {
-                let risk = Risk::missing(&admin);
+                let risk = Risk::missing(&registration.path);
                 if (risk.dirty && !dirty) || (risk.submodules && !submodules) {
                     return Ok(None);
                 }
@@ -615,7 +609,7 @@ impl PlannedLocal {
                 return Ok(None);
             }
         }
-        Ok(Some(Reclamation::Prune(wt.clone(), registration)))
+        Ok(Some(Reclamation::Prune(wt, registration)))
     }
 }
 
@@ -1838,9 +1832,7 @@ fn remove<'a>(
             Reclamation::Synchronous | Reclamation::Prune(..) => {
                 let state = steps.worktree_state(path);
                 if let Reclamation::Prune(expected, admin) = reclamation
-                    && (!git::worktree_list()?.contains(&expected)
-                        || !admin.unchanged()
-                        || !expected.registered_at(&admin.path))
+                    && !expected.still_registered(admin)?
                 {
                     git::WorktreeRemoveOutcome::Failed("worktree changed".into())
                 } else {

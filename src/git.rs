@@ -369,7 +369,6 @@ fn ref_absent(name: &str) -> bool {
 
 fn prune_fetch(remote: &str) -> FetchOutcome {
     let config = config_entries(None);
-    // A pruning fetch can delete local branches before we check perch.keep.
     if config.is_empty() {
         return FetchOutcome::Failed("could not verify fetch refspecs".into());
     }
@@ -431,33 +430,45 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
         .args(fetch_args(remote))
         .args(["--no-tags", "--refmap=", "--"])
         .args(refspecs);
-    fetch_with(command)
+    fetch_with(command, RefusedUpdate::Fails)
 }
 
 #[must_use]
 pub fn fetch(dir: Option<&Path>, remote: &str) -> FetchOutcome {
     let mut command = git_cmd(dir);
     command.args(fetch_args(remote));
-    fetch_with(command)
+    fetch_with(command, RefusedUpdate::Passes)
 }
 
 /// Retry once when a concurrent fetch of the same remote won the ref lock.
-fn fetch_with(mut command: Command) -> FetchOutcome {
+/// Whether a fetch fails when Git refuses a ref update, such as a shallow root, yet exits 0.
+#[derive(Clone, Copy)]
+enum RefusedUpdate {
+    Fails,
+    Passes,
+}
+
+fn fetch_with(mut command: Command, refused: RefusedUpdate) -> FetchOutcome {
     command.env("LC_ALL", "C");
-    match fetch_once(&mut command) {
-        FetchOutcome::Failed(detail) if is_lost_ref_lock_error(&detail) => fetch_once(&mut command),
+    match fetch_once(&mut command, refused) {
+        FetchOutcome::Failed(detail) if is_lost_ref_lock_error(&detail) => {
+            fetch_once(&mut command, refused)
+        }
         outcome => outcome,
     }
 }
 
-fn fetch_once(command: &mut Command) -> FetchOutcome {
+fn fetch_once(command: &mut Command, refused: RefusedUpdate) -> FetchOutcome {
     let output = match command.output() {
         Ok(output) => output,
         Err(e) => return FetchOutcome::Failed(e.to_string()),
     };
     let stderr = String::from_utf8_lossy(&output.stderr);
-    // Git warns and still succeeds when it refuses a ref, such as a shallow root.
-    if output.status.success() && !stderr.contains("warning: rejected ") {
+    let refusal = matches!(refused, RefusedUpdate::Fails)
+        && stderr
+            .lines()
+            .any(|line| line.starts_with("warning: rejected "));
+    if output.status.success() && !refusal {
         return FetchOutcome::Ok;
     }
     FetchOutcome::Failed(stderr.trim().to_string())
@@ -958,16 +969,16 @@ struct Anchor<'a> {
 /// One `refs/heads/` entry: where the branch points and what it tracks.
 struct BranchRef<'a> {
     tip: &'a str,
+    /// Git's `upstream:track` summary: `ahead 2, behind 1`, `gone`, or empty,
+    /// also when the upstream's absence proves nothing.
+    track: &'a str,
     /// The branch this one tracks, as named *on the remote*
     /// (`refs/heads/main`), empty when untracked. Git resolves this itself, so
     /// it holds for remote names that contain a `/`.
     upstream_branch: &'a str,
-    upstream_remote: &'a str,
     /// The local ref the upstream is fetched into (`refs/remotes/origin/main`).
     upstream_ref: &'a str,
-    /// Git's `upstream:track` summary: `ahead 2, behind 1`, `gone`, or empty,
-    /// also when the upstream's absence proves nothing.
-    track: &'a str,
+    upstream_remote: &'a str,
 }
 
 impl BranchRef<'_> {

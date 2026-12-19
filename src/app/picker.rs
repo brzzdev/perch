@@ -872,22 +872,41 @@ pub(crate) fn multi_select(
     let mut model = MultiModel::new(items);
     let header = format!("{} {}", style("?").green().bold(), style(prompt).bold());
     let legend = legend.map(|l| format!("  {}", style(l).dim()));
+    let widest = items
+        .iter()
+        .map(|item| measure_text_width(&item.label))
+        .max()
+        .unwrap_or(0)
+        + "  > [x] ".len();
 
     let _cursor_guard = hide_cursor();
 
-    let draw = |cursor: usize, selected: &[bool]| -> usize {
+    let mut pending = None;
+    loop {
         let (rows_term, cols_term) = term.size();
         let (height, width) = (rows_term as usize, cols_term as usize);
-        let mut rows = visual_rows(&header, width);
+        let mut rows = visual_rows(&header, width)
+            + legend.as_ref().map_or(0, |line| visual_rows(line, width));
+        // Select-all can include any row, so every warning must fit with its checkbox.
+        let mut space = height.saturating_sub(rows + 1);
+        if widest > space * width {
+            render_line("Selection canceled. Enlarge the terminal to show each full row.");
+            return Ok(None);
+        }
+        if let Some(msg) = pending
+            && let Flow::Stop(selection) = model.update(msg)
+        {
+            return Ok(selection);
+        }
         render_line(&header);
         if let Some(legend) = &legend {
-            rows += visual_rows(legend, width);
             render_line(legend);
         }
 
+        let cursor = model.cursor;
         let line_at = |i: usize| {
             let arrow = if i == cursor { ">" } else { " " };
-            let check = if selected[i] { "[x]" } else { "[ ]" };
+            let check = if model.selected[i] { "[x]" } else { "[ ]" };
             let line = format!("  {arrow} {check} {}", items[i].label);
             if items[i].disabled {
                 style(line).dim().to_string()
@@ -895,8 +914,6 @@ pub(crate) fn multi_select(
                 line
             }
         };
-        // Reserve the trailing newline so clear_last_lines can still reach the prompt.
-        let mut space = height.saturating_sub(rows + 1);
         let mut start = cursor;
         for i in (0..items.len().min(cursor + 1)).rev() {
             let Some(left) = space.checked_sub(visual_rows(&line_at(i), width)) else {
@@ -914,26 +931,8 @@ pub(crate) fn multi_select(
             rows += used;
             render_line(&line);
         }
-        rows
-    };
-
-    let clear = |n: usize| {
-        let _ = term.clear_last_lines(n);
-    };
-
-    let mut drawn = draw(model.cursor, &model.selected);
-
-    loop {
-        let Some(msg) = multi_msg(&keys.read_key()?) else {
-            continue;
-        };
-        if let Flow::Stop(selection) = model.update(msg) {
-            clear(drawn);
-            return Ok(selection);
-        }
-
-        clear(drawn);
-        drawn = draw(model.cursor, &model.selected);
+        pending = multi_msg(&keys.read_key()?);
+        let _ = term.clear_last_lines(rows);
     }
 }
 

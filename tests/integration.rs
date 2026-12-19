@@ -2993,6 +2993,36 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
 }
 
 #[test]
+fn wt_prune_keeps_a_worktree_when_its_warning_would_scroll_off_screen() {
+    let (_bare, parent, work) = setup_with_parent();
+    let path = parent.path().join("a".repeat(200));
+    git(
+        &work,
+        &["worktree", "add", "-b", "topic", path.to_str().unwrap()],
+    );
+    fs::write(path.join("mine"), "keep").unwrap();
+    commit_in(&work, "advance", "advance the anchor");
+    let mut session = PtySession::spawn(perch_pty_command(&work, &["wt", "prune"]));
+    session.wait_for("[ ] topic");
+    session
+        .master
+        .resize(portable_pty::PtySize {
+            cols: 40,
+            rows: 6,
+            ..Default::default()
+        })
+        .unwrap();
+    session.send(b" \r");
+    let output = session.finish();
+    assert!(
+        path.join("mine").exists(),
+        "{}",
+        String::from_utf8_lossy(&output)
+    );
+    git(&work, &["rev-parse", "--verify", "refs/heads/topic"]);
+}
+
+#[test]
 fn wt_prune_spares_a_shell_moved_under_a_ticked_checkout() {
     let (_bare, parent, work) = setup_with_parent();
     let shell = parent.path().join("shell");

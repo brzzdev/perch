@@ -113,10 +113,10 @@ _perch() {
   fi
 
   if (( pos >= 4 )) && [[ "$cmdline[2]" == wt && "$cmdline[3]" == prune ]]; then
-    local -a prune_options=(
-      '--dry-run:Preview removals'
-      '--force:Remove risky worktrees without asking'
-    )
+    local used=" ${cmdline[4,pos-1]} "
+    local -a prune_options=()
+    [[ "$used" == *" --dry-run "* ]] || prune_options+=('--dry-run:Preview removals')
+    [[ "$used" == *" -f "* || "$used" == *" --force "* ]] || prune_options+=('--force:Remove risky worktrees without asking')
     _describe -t options 'option' prune_options
     return
   fi

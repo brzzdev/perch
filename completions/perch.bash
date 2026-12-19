@@ -176,7 +176,11 @@ _perch_complete_words() {
 
   if [[ "$verb" == "wt" && "$subverb" == "prune" ]] && (( pos >= 3 )); then
     COMPREPLY=()
-    _perch_reply "$cur" < <(printf '%s\n' --dry-run --force)
+    local used=" ${cmdline[*]:3:pos-3} "
+    local -a prune_options=()
+    [[ "$used" == *" --dry-run "* ]] || prune_options+=(--dry-run)
+    [[ "$used" == *" -f "* || "$used" == *" --force "* ]] || prune_options+=(--force)
+    _perch_reply "$cur" < <(printf '%s\n' "${prune_options[@]}")
     return
   fi
 

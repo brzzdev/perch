@@ -201,8 +201,8 @@ complete -c perch -f -n '__perch_seen_subcommand_from wt; and __perch_is_nth_tok
 complete -c perch -f -n '__perch_wt_wants_branch' -a '(__perch_wt_branch_offers)'
 complete -c perch -f -l no-switch -d 'Create or find the worktree without switching to it' -n '__perch_wt_accepts_no_switch'
 
-complete -c perch -f -n '__perch_in_subverb wt prune' -l dry-run -d 'Preview removals'
-complete -c perch -f -n '__perch_in_subverb wt prune' -l force -d 'Remove risky worktrees without asking'
+complete -c perch -f -n '__perch_in_subverb wt prune; and not __perch_seen_subcommand_from --dry-run' -l dry-run -d 'Preview removals'
+complete -c perch -f -n '__perch_in_subverb wt prune; and not __perch_seen_subcommand_from -f --force' -l force -d 'Remove risky worktrees without asking'
 
 # After `wt rm`: the worktrees, until one has been taken.
 complete -c perch -f -n '__perch_rm_wants_target wt' -a '(__perch_offers wt rm)'

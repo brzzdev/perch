@@ -1663,7 +1663,7 @@ impl Worktree {
                         .is_ok_and(|path| path.starts_with(root))
                 })
         });
-        if inside.count() != 1 {
+        if inside.take(2).count() != 1 {
             return None;
         }
         let admin = self.registration(common)?;

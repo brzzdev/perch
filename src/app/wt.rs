@@ -234,6 +234,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         if qualifies
             && !staged.contains(&wt.path)
             && let Some(admin) = prune.registration(wt, &prune.worktrees)
+            && prune.shares_config(wt, &admin)
         {
             prune.registrations.insert(wt.path.clone(), admin);
             candidates.push(wt.clone());

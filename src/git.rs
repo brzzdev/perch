@@ -367,8 +367,7 @@ fn ref_absent(name: &str) -> bool {
     git_denies(&["show-ref", "--verify", "--quiet", name]) && !may_be_symbolic(name)
 }
 
-fn prune_fetch(remote: &str) -> FetchOutcome {
-    let config = config_entries(None);
+fn prune_fetch(remote: &str, config: &[String]) -> FetchOutcome {
     if config.is_empty() {
         return FetchOutcome::Failed("could not verify fetch refspecs".into());
     }
@@ -793,9 +792,26 @@ fn last_config_entry<'a>(entries: &'a [String], keys: &[&str]) -> Option<&'a str
 /// where the remote has no URL there.
 #[must_use]
 pub fn remote_url(dir: Option<&Path>, remote: &str) -> Option<String> {
-    run_in(dir, &["remote", "get-url", remote])
-        .ok()
-        .map(|url| url.trim().to_string())
+    let output = git_cmd(dir)
+        .args(["remote", "get-url", remote])
+        .output()
+        .ok()?;
+    let url = String::from_utf8(checked_stdout("remote", output).ok()?).ok()?;
+    url.strip_suffix('\n').map(str::to_owned)
+}
+
+/// [`remote_url`] with a path resolved, relative ones against `root`, so two spellings of one
+/// repository compare equal.
+fn fetch_url(dir: Option<&Path>, root: &Path, remote: &str) -> Option<String> {
+    let url = remote_url(dir, remote)?;
+    if !Path::new(&url).is_absolute() && names_one_repository(&url) {
+        return Some(url);
+    }
+    root.join(url)
+        .canonicalize()
+        .ok()?
+        .to_str()
+        .map(String::from)
 }
 
 /// The `scheme://` URLs git fetches itself, or through the helpers it ships.
@@ -1182,27 +1198,69 @@ pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
 /// One `wt prune` run: a single fetch, then every worktree judged by the refs it left.
 pub(crate) struct Prune {
     common: PathBuf,
+    config: Vec<String>,
     pub fetch: FetchOutcome,
+    /// The main worktree's config, where prune runs from a linked worktree.
+    main_config: Option<Vec<String>>,
     /// The shell's directory and perch's own, which no removal may contain.
     protected: [PathBuf; 2],
     /// Each candidate's registration, keyed by its listed path.
     pub registrations: HashMap<PathBuf, PathBuf>,
     pub remote: String,
+    url: Option<String>,
     pub worktrees: Vec<Worktree>,
 }
 
 impl Prune {
     pub(crate) fn start(shell: PathBuf, cwd: PathBuf) -> AppResult<Self> {
         let remote = current_remote(None, current_branch(None)?.as_deref());
-        let fetch = prune_fetch(&remote);
+        let root = run(&["rev-parse", "--show-toplevel"])
+            .or_else(|_| run(&["rev-parse", "--absolute-git-dir"]))?;
+        let root = PathBuf::from(root.trim_end());
+        let config = config_entries(None);
+        let fetch = prune_fetch(&remote, &config);
+        let worktrees = worktree_list()?;
+        let main_config = worktrees
+            .first()
+            .filter(|main| main.path != root)
+            .map(|main| config_entries(Some(&main.path)));
         Ok(Self {
             common: common_dir()?.canonicalize()?,
+            config,
             fetch,
+            main_config,
             protected: [shell, cwd],
             registrations: HashMap::new(),
+            url: fetch_url(None, &root, &remote),
             remote,
-            worktrees: worktree_list()?,
+            worktrees,
         })
+    }
+
+    /// Whether `wt`'s config, and the main worktree's, keep and track its branch as prune's does,
+    /// since the tracking refs they share only describe the server prune fetched.
+    pub(crate) fn shares_config(&self, wt: &Worktree, admin: &Path) -> bool {
+        let Some(branch) = wt.branch.as_deref() else {
+            return true;
+        };
+        let fetch = format!("remote.{}.fetch", self.remote);
+        let relevant = |entry: &&String| {
+            let key = config_key(entry);
+            key == fetch
+                || (key == "perch.keep" && config_value(entry) == Some(branch))
+                || matches!(branch_config_key(key), Some((name, "merge" | "remote")) if name == branch)
+        };
+        let alike = |other: &Vec<String>| {
+            !other.is_empty()
+                && other
+                    .iter()
+                    .filter(relevant)
+                    .eq(self.config.iter().filter(relevant))
+        };
+        !self.config.is_empty()
+            && alike(&config_entries(Some(admin)))
+            && self.main_config.as_ref().is_none_or(alike)
+            && self.url == fetch_url(Some(admin), &wt.path, &self.remote)
     }
 
     pub(crate) fn sweep(&self) -> AppResult<Sweep> {
@@ -1235,7 +1293,10 @@ impl Prune {
         if !worktrees.contains(assessed) || !self.sweep()?.qualifies(assessed) {
             return Ok(false);
         }
-        Ok(self.registration(assessed, &worktrees).as_ref() == Some(admin))
+        Ok(
+            self.registration(assessed, &worktrees).as_ref() == Some(admin)
+                && self.shares_config(assessed, admin),
+        )
     }
 }
 

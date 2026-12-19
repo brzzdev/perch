@@ -3202,6 +3202,50 @@ fn wt_prune_keeps_a_missing_branch_published_only_in_the_main_config() {
 }
 
 #[test]
+fn wt_prune_keeps_a_topic_whose_own_worktree_config_keeps_it_or_fetches_from_elsewhere() {
+    let (bare, parent, work) = setup_with_parent();
+    let remote = parent.path().join("remote");
+    let fork = parent.path().join("remote ");
+    std::os::unix::fs::symlink(bare.path(), &remote).unwrap();
+    git(&work, &["init", "--bare", fork.to_str().unwrap()]);
+    let kept = add_worktree(&work, &parent, "kept");
+    let topic = add_worktree(&work, &parent, "topic");
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
+    git(&work, &["config", "--unset", "remote.origin.url"]);
+    for (checkout, url) in [(&work, &remote), (&kept, &remote), (&topic, &fork)] {
+        git(
+            checkout,
+            &[
+                "config",
+                "--worktree",
+                "remote.origin.url",
+                url.to_str().unwrap(),
+            ],
+        );
+    }
+    git(&topic, &["push", "-u", "origin", "topic"]);
+    git(&kept, &["push", "-u", "origin", "kept"]);
+    git(&work, &["push", "origin", "--delete", "kept"]);
+    git(&kept, &["config", "--worktree", "perch.keep", "kept"]);
+
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let output = perch_args(&work, &["wt", "prune", "--force"]);
+    assert!(
+        output.status.success()
+            && [(&kept, "kept"), (&topic, "topic")]
+                .iter()
+                .all(|(path, branch)| path.exists() && local_branch_exists(&work, branch)),
+        "{}",
+        stderr_str(&output)
+    );
+    assert!(
+        preview.status.success() && !stderr_str(&preview).contains("Would remove"),
+        "{}",
+        stderr_str(&preview)
+    );
+}
+
+#[test]
 fn wt_prune_never_fetches_into_local_branches() {
     let (bare, parent, work) = setup_with_parent();
     let topic = add_worktree(&work, &parent, "topic");

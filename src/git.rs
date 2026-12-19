@@ -808,18 +808,20 @@ fn git_at(git_dir: &Path) -> Command {
     git
 }
 
-/// `url` with a path joined to `root`. `None` for a helper, which may resolve its address per
-/// directory, or where the URL may have been decoded lossily.
+/// `url` with a path joined to `root`; `None` for a helper, which may resolve it per directory.
 fn resolved_url(url: Option<String>, root: &Path) -> Option<String> {
     let url = url.filter(|url| !url.contains(char::REPLACEMENT_CHARACTER))?;
-    let path = Path::new(&url).is_absolute()
-        || !(names_one_repository(&url) || url.contains("::") || url.contains("://"));
-    if !path {
-        return names_one_repository(&url).then_some(url);
+    if !Path::new(&url).is_absolute() {
+        if names_one_repository(&url) {
+            return Some(url);
+        }
+        if url.contains("::") || url.contains("://") {
+            return None;
+        }
     }
     let joined = root.join(&url);
-    let joined = joined.to_str()?;
-    // Git adds suffixes like `.git` to the last component as written, so only its parent resolves.
+    // Git drops trailing slashes, then adds suffixes like `.git` to the last component as written.
+    let joined = joined.to_str()?.trim_end_matches('/');
     let Some((parent, name)) = joined.rsplit_once('/') else {
         return Some(joined.to_string());
     };
@@ -1215,8 +1217,8 @@ pub(crate) struct Prune {
     common: PathBuf,
     config: Vec<String>,
     pub fetch: FetchOutcome,
-    /// The main worktree's git dir and path, where prune runs from a linked one.
-    main: Option<(PathBuf, PathBuf)>,
+    /// The main worktree, where prune runs from a linked one.
+    main: Option<PathBuf>,
     /// The shell's directory and perch's own, which no removal may contain.
     protected: [PathBuf; 2],
     /// Each candidate's registration, keyed by its listed path.
@@ -1240,7 +1242,7 @@ impl Prune {
         let main = worktrees
             .first()
             .filter(|main| main.path != root)
-            .map(|main| (common.clone(), main.path.clone()));
+            .map(|main| main.path.clone());
         Ok(Self {
             common,
             config,
@@ -1254,7 +1256,7 @@ impl Prune {
         })
     }
 
-    /// Whether `wt`'s config, and the main worktree's, keep its branch and fetch it as prune's does.
+    /// Whether `wt`'s config, and the main worktree's, keep and fetch its branch as prune's does.
     pub(crate) fn shares_config(&self, wt: &Worktree, admin: &Path) -> bool {
         let Some(branch) = wt.branch.as_deref() else {
             return true;
@@ -1284,8 +1286,8 @@ impl Prune {
             && same(admin, &wt.path)
             && self
                 .main
-                .as_ref()
-                .is_none_or(|(git_dir, path)| same(git_dir, path))
+                .as_deref()
+                .is_none_or(|main| same(&self.common, main))
     }
 
     pub(crate) fn sweep(&self) -> AppResult<Sweep> {

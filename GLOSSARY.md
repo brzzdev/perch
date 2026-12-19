@@ -15,7 +15,7 @@ A branch that has outlived its purpose — its work has landed on the **anchor**
 _Avoid_: Dead, old, obsolete
 
 **Ground**:
-The ref fact that put a **Stale** branch on the cleanup prompt. *Tracks anchor, ahead* means it tracks the **anchor**'s counterpart and is ahead of it. *Untracked, tip in anchor* means it has no upstream and its tip is reachable from, but not equal to, the anchor's tip. *Gone* means its upstream was deleted. The facts never overlap: a deleted upstream is read first and is never tested against the anchor. A ground is not a **Risk**. It says why a branch is offered, never what deleting it would destroy, so the picker writes it as words and never draws it as a **Marker**. See [ADR 0004](./docs/adr/0004-a-ground-is-not-a-marker.md).
+The ref fact that put a **Stale** branch on the cleanup prompt. *Tracks anchor, ahead* means it tracks the **anchor**'s counterpart and is ahead of it. *Untracked, tip in anchor* means it has no upstream and its tip is reachable from, but not equal to, the anchor's tip. *Gone* means its upstream was deleted, shown only by a plain ref under `refs/remotes/` that Git confirms missing. The facts never overlap: a deleted upstream is read first and is never tested against the anchor. A ground is not a **Risk**. It says why a branch is offered, never what deleting it would destroy, so the picker writes it as words and never draws it as a **Marker**. See [ADR 0004](./docs/adr/0004-a-ground-is-not-a-marker.md).
 _Avoid_: Reason, cause, landed, merged (reserved for topology, which staleness deliberately does not read)
 
 **Unmerged**:

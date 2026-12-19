@@ -903,10 +903,28 @@ fn without_a_default_branch_only_gone_upstreams_are_stale() {
     git(bare.path(), &["branch", "-D", "abandoned"]);
     git(work.path(), &["fetch", "--prune", "origin"]);
 
+    // An upstream outside refs/remotes is never fetched, so its absence proves nothing.
+    git(work.path(), &["branch", "tagged"]);
+    git(work.path(), &["config", "branch.tagged.remote", "origin"]);
+    git(
+        work.path(),
+        &["config", "branch.tagged.merge", "refs/tags/missing"],
+    );
+    git(
+        work.path(),
+        &[
+            "config",
+            "--add",
+            "remote.origin.fetch",
+            "+refs/tags/*:refs/tags/*",
+        ],
+    );
+
     git(work.path(), &["remote", "set-head", "origin", "--delete"]);
 
     let _cwd = cwd_at(work.path());
     let stale = stale_names("origin");
+    assert!(!stale.contains(&"tagged".to_string()), "got: {stale:?}");
 
     assert!(
         !stale.contains(&"merged-work".to_string()),

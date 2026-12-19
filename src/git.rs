@@ -405,7 +405,7 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
         .map(|(_, dest)| dest)
         .find(|dest| may_be_symbolic(dest))
     {
-        return FetchOutcome::Failed(format!("{dest} is a symbolic ref"));
+        return FetchOutcome::Failed(format!("{dest} may be a symbolic ref"));
     }
     let mut command = git_cmd(None);
     // Automatic maintenance can prune missing registrations before we inspect their indexes.
@@ -950,10 +950,11 @@ struct BranchRef<'a> {
     /// (`refs/heads/main`), empty when untracked. Git resolves this itself, so
     /// it holds for remote names that contain a `/`.
     upstream_branch: &'a str,
+    upstream_remote: &'a str,
     /// The local ref the upstream is fetched into (`refs/remotes/origin/main`).
     upstream_ref: &'a str,
-    upstream_remote: &'a str,
-    /// Git's `upstream:track` summary: `ahead 2, behind 1`, `gone`, or empty.
+    /// Git's `upstream:track` summary: `ahead 2, behind 1`, `gone`, or empty,
+    /// which [`sweep`] also uses when an upstream's absence proves nothing.
     track: &'a str,
 }
 
@@ -1011,14 +1012,13 @@ fn branch_refs(refs_output: &str) -> HashMap<&str, BranchRef<'_>> {
             let tip = parts.next()?;
             let upstream_branch = parts.next()?;
             let track = parts.next().unwrap_or("");
-            let upstream_remote = parts.next().unwrap_or("");
             Some((
                 name,
                 BranchRef {
                     tip,
                     upstream_branch,
+                    upstream_remote: parts.next().unwrap_or(""),
                     upstream_ref: parts.next().unwrap_or(""),
-                    upstream_remote,
                     track,
                 },
             ))
@@ -1251,7 +1251,7 @@ fn sweep(remote: &str, fetch: Option<&FetchOutcome>) -> AppResult<Sweep> {
     let refs_output = read_branch_refs()?;
     let config_output = read_upstream_config()?;
     let mut refs = branch_refs(&refs_output);
-    // Only a plain ref under refs/remotes that Git confirms missing proves an upstream gone.
+    // A fetch refreshes only plain refs under refs/remotes, so only their absence proves anything.
     for branch in refs.values_mut() {
         if branch.gone()
             && (!branch.upstream_ref.starts_with("refs/remotes/")

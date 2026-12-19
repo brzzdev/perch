@@ -348,14 +348,23 @@ fn ref_present(refname: &str) -> AppResult<bool> {
     }
 }
 
-/// False only when Git confirms `name` is not a symbolic ref.
-fn may_be_symbolic(name: &str) -> bool {
+/// Whether Git answers a `--quiet` ref query with its plain "no", exit code 1.
+fn git_denies(args: &[&str]) -> bool {
     let status = git_cmd(None)
-        .args(["symbolic-ref", "--quiet", name])
+        .args(args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
-    !matches!(status, Ok(status) if status.code() == Some(1))
+    matches!(status, Ok(status) if status.code() == Some(1))
+}
+
+fn may_be_symbolic(name: &str) -> bool {
+    !git_denies(&["symbolic-ref", "--quiet", name])
+}
+
+/// `show-ref` misses a dangling symbolic ref, so both queries must deny it.
+fn ref_absent(name: &str) -> bool {
+    git_denies(&["show-ref", "--verify", "--quiet", name]) && !may_be_symbolic(name)
 }
 
 fn prune_fetch(remote: &str) -> FetchOutcome {
@@ -1242,11 +1251,11 @@ fn sweep(remote: &str, fetch: Option<&FetchOutcome>) -> AppResult<Sweep> {
     let refs_output = read_branch_refs()?;
     let config_output = read_upstream_config()?;
     let mut refs = branch_refs(&refs_output);
-    // Fetching refreshes only refs under refs/remotes, never through a symbolic ref.
+    // Only a plain ref under refs/remotes that Git confirms missing proves an upstream gone.
     for branch in refs.values_mut() {
         if branch.gone()
             && (!branch.upstream_ref.starts_with("refs/remotes/")
-                || may_be_symbolic(branch.upstream_ref))
+                || !ref_absent(branch.upstream_ref))
         {
             branch.track = "";
         }

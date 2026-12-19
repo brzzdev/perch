@@ -7,7 +7,7 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::OnceLock;
 
 #[cfg(unix)]
 use crate::session;
@@ -348,231 +348,8 @@ fn ref_present(refname: &str) -> AppResult<bool> {
     }
 }
 
-// SIGINT exits without unwinding, so the handler must also be able to drop the preview.
-static PREVIEW_DIR: Mutex<Option<PreviewState>> = Mutex::new(None);
-
-struct PreviewState {
-    dir: tempfile::TempDir,
-    inherit_history: bool,
-}
-
-const HISTORY_FILES: [(&str, &str); 2] = [
-    ("GIT_GRAFT_FILE", "info/grafts"),
-    ("GIT_SHALLOW_FILE", "shallow"),
-];
-
-pub(crate) fn discard_preview() {
-    *PREVIEW_DIR.lock().unwrap_or_else(PoisonError::into_inner) = None;
-}
-
-pub(crate) struct Preview(PathBuf);
-
-impl Preview {
-    pub(crate) fn path(&self) -> &Path {
-        &self.0
-    }
-
-    // The sweep runs in the caller, but branch deletion judges history from main.
-    pub(crate) fn use_main_history(&self, main: &Path, common: &Path) -> AppResult<()> {
-        let git_dir = self.path().join(".git");
-        std::fs::copy(git_dir.join("config.init"), git_dir.join("config"))?;
-        copy_preview_config(&git_dir, Some(main))?;
-        if INHERITED_REPOSITORY.get().is_none() || inherited_repository(main).is_some() {
-            return Ok(());
-        }
-        for (variable, name) in HISTORY_FILES {
-            if std::env::var_os(variable).is_none() {
-                continue;
-            }
-            let target = git_dir.join(name);
-            if target.try_exists()? {
-                std::fs::remove_file(&target)?;
-            }
-            copy_history_file(&common.join(name), &target)?;
-        }
-        if let Some(preview) = PREVIEW_DIR
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
-            preview.inherit_history = false;
-        }
-        Ok(())
-    }
-}
-
-fn copy_history_file(source: &Path, target: &Path) -> AppResult<()> {
-    match source.metadata() {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.into()),
-        Ok(metadata) if !metadata.is_file() => return Ok(()),
-        Ok(_) => {}
-    }
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::copy(source, target)?;
-    Ok(())
-}
-
-impl Drop for Preview {
-    fn drop(&mut self) {
-        discard_preview();
-    }
-}
-
-pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
-    use std::fmt::Write;
-    use std::os::unix::fs::PermissionsExt;
-
-    let temp = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir()?;
-    let preview = Preview(temp.path().to_path_buf());
-    *PREVIEW_DIR.lock().unwrap_or_else(PoisonError::into_inner) = Some(PreviewState {
-        dir: temp,
-        inherit_history: true,
-    });
-    let dir = Some(preview.path());
-    let format = run(&["rev-parse", "--show-object-format"])?;
-    output_text(
-        "init",
-        git_cmd(dir)
-            .env("GIT_DEFAULT_REF_FORMAT", "files")
-            .args([
-                "init",
-                "--quiet",
-                "--template=",
-                &format!("--object-format={}", format.trim()),
-            ])
-            .output()?,
-    )?;
-    let git_dir = preview.path().join(".git");
-    let objects = run(&[
-        "rev-parse",
-        "--path-format=absolute",
-        "--git-path",
-        "objects",
-    ])?;
-    let mut objects = format!("\"{}\"\n", quoted(objects.trim_end_matches('\n')));
-    if std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES").is_some() {
-        // Git resolves relative and quoted alternate paths in the original repository.
-        let stores = output_text(
-            "count-objects",
-            git_cmd(None)
-                .env("LC_ALL", "C")
-                .args(["count-objects", "-v"])
-                .output()?,
-        )?;
-        for path in stores
-            .lines()
-            .filter_map(|line| line.strip_prefix("alternate: "))
-        {
-            let _ = writeln!(objects, "{path}");
-        }
-    }
-    std::fs::write(git_dir.join("objects/info/alternates"), objects)?;
-    let common = common_dir()?;
-    for (variable, name) in HISTORY_FILES {
-        let source = match std::env::var_os(variable) {
-            None => common.join(name),
-            Some(path) if path.is_empty() => continue,
-            Some(path) if Path::new(&path).is_absolute() => PathBuf::from(path),
-            Some(path) => repository_root()?.join(path),
-        };
-        copy_history_file(&source, &git_dir.join(name))?;
-    }
-    let refs = run(&[
-        "for-each-ref",
-        "--format=%(refname) %(objectname) %(symref)",
-    ])?;
-    run_in(dir, &["config", "core.hooksPath", "/dev/null"])?;
-    // Packed refs can differ only by case even on a case-insensitive volume.
-    let mut packed = String::new();
-    for line in refs.lines() {
-        let Some((name, rest)) = line.split_once(' ') else {
-            continue;
-        };
-        let Some((oid, target)) = rest.split_once(' ') else {
-            continue;
-        };
-        if target.is_empty() {
-            let _ = writeln!(packed, "{oid} {name}");
-        } else {
-            run_in(dir, &["symbolic-ref", name, target])?;
-        }
-    }
-    std::fs::write(git_dir.join("packed-refs"), packed)?;
-    // for-each-ref omits dangling remote HEADs that still name a local anchor.
-    for remote in run(&["remote"])?.lines() {
-        let name = remote_ref(remote, "HEAD");
-        let prefix = format!("{name} ");
-        if !refs.lines().any(|line| line.starts_with(&prefix))
-            && let Ok(target) = run(&["symbolic-ref", &name])
-        {
-            run_in(dir, &["symbolic-ref", &name, target.trim()])?;
-        }
-    }
-    if let Some(head) = resolve(Some(main), "HEAD") {
-        run_in(dir, &["update-ref", "--no-deref", "HEAD", &head])?;
-    } else if let Ok(unborn) = run_in(Some(main), &["symbolic-ref", "HEAD"]) {
-        run_in(dir, &["symbolic-ref", "HEAD", unborn.trim()])?;
-    }
-    std::fs::copy(git_dir.join("config"), git_dir.join("config.init"))?;
-    copy_preview_config(&git_dir, None)?;
-    Ok(preview)
-}
-
-fn quoted(value: &str) -> String {
-    value
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"")
-        .replace('\n', "\\n")
-}
-
-// Resolve includes in the original checkout and keep sensitive values off the command line.
-fn copy_preview_config(git_dir: &Path, source: Option<&Path>) -> AppResult<()> {
-    use std::io::Write;
-
-    let config = run_in(source, &["config", "--null", "--list", "--show-scope"])?;
-    let mut file = std::fs::OpenOptions::new()
-        .append(true)
-        .open(git_dir.join("config"))?;
-    let mut fields = config.split_terminator('\0');
-    while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
-        let key = config_key(entry);
-        if !matches!(scope, "global" | "local" | "system" | "worktree")
-            || key.starts_with("include.")
-            || key.starts_with("includeif.")
-            || matches!(
-                key,
-                "core.bare" | "core.hookspath" | "core.worktree" | "extensions.refstorage"
-            )
-        {
-            continue;
-        }
-        let Some((section, name)) = key.rsplit_once('.') else {
-            continue;
-        };
-        if let Some((section, subsection)) = section.split_once('.') {
-            writeln!(file, "[{section} \"{}\"]", quoted(subsection))?;
-        } else {
-            writeln!(file, "[{section}]")?;
-        }
-        match config_value(entry) {
-            Some(value) => writeln!(file, "{name} = \"{}\"", quoted(value))?,
-            None => writeln!(file, "{name}")?,
-        }
-    }
-    Ok(())
-}
-
-fn prune_fetch(
-    preview: Option<&Path>,
-    remote: &str,
-    root: &Path,
-    config: &[String],
-) -> FetchOutcome {
+fn prune_fetch(remote: &str) -> FetchOutcome {
+    let config = config_entries(None);
     // A pruning fetch can delete local branches before we check perch.keep.
     if config.is_empty() {
         return FetchOutcome::Failed("could not verify fetch refspecs".into());
@@ -604,7 +381,7 @@ fn prune_fetch(
             return FetchOutcome::Failed(format!("{key} could update local branches"));
         }
     }
-    let mut command = git_cmd(preview);
+    let mut command = git_cmd(None);
     // Automatic maintenance can prune missing registrations before we inspect their indexes.
     command.args([
         "-c",
@@ -614,14 +391,6 @@ fn prune_fetch(
         "-c",
         "maintenance.auto=false",
     ]);
-    if let Some(dir) = preview {
-        command
-            .arg("-C")
-            .arg(root)
-            .arg("--git-dir")
-            .arg(dir.join(".git"))
-            .args(["-c", "core.hooksPath=/dev/null"]);
-    }
     fetch_with(command, remote)
 }
 
@@ -965,12 +734,9 @@ fn last_config_entry<'a>(entries: &'a [String], keys: &[&str]) -> Option<&'a str
 /// where the remote has no URL there.
 #[must_use]
 pub fn remote_url(dir: Option<&Path>, remote: &str) -> Option<String> {
-    let output = git_cmd(dir)
-        .args(["remote", "get-url", remote])
-        .output()
-        .ok()?;
-    let url = String::from_utf8(checked_stdout("remote", output).ok()?).ok()?;
-    url.strip_suffix('\n').map(str::to_owned)
+    run_in(dir, &["remote", "get-url", remote])
+        .ok()
+        .map(|url| url.trim().to_string())
 }
 
 /// The `scheme://` URLs git fetches itself, or through the helpers it ships.
@@ -1191,16 +957,15 @@ impl BranchRef<'_> {
     }
 }
 
-fn read_branch_refs(dir: Option<&Path>, pattern: &str) -> AppResult<String> {
-    run_in(
-        dir,
-        &[
-            "for-each-ref",
-            "--format=%(refname:strip=2)%09%(objectname)%09%(upstream:remoteref)%09\
+/// Every local branch's ref state. Refs are shared across worktrees, so this is
+/// independent of which one the caller is standing in.
+fn read_branch_refs() -> AppResult<String> {
+    run(&[
+        "for-each-ref",
+        "--format=%(refname:strip=2)%09%(objectname)%09%(upstream:remoteref)%09\
          %(upstream:track,nobracket)%09%(upstream:remotename)",
-            pattern,
-        ],
-    )
+        "refs/heads/",
+    ])
 }
 
 fn branch_refs(refs_output: &str) -> HashMap<&str, BranchRef<'_>> {
@@ -1233,16 +998,16 @@ fn branch_refs(refs_output: &str) -> HashMap<&str, BranchRef<'_>> {
 /// where there is no local copy. When neither resolves there is nothing to
 /// judge "merged" against, and callers stand the merged rule down rather than
 /// falling back to `HEAD`.
-fn merged_anchor(dir: Option<&Path>, remote: &str) -> Option<(String, String)> {
-    let (default, refs) = anchor_refs(dir, remote)?;
+fn merged_anchor(remote: &str) -> Option<(String, String)> {
+    let (default, refs) = anchor_refs(remote)?;
     refs.into_iter()
-        .find(|anchor_ref| rev_parse(dir, anchor_ref).is_ok())
+        .find(|anchor_ref| rev_parse(None, anchor_ref).is_ok())
         .map(|anchor_ref| (anchor_ref, default))
 }
 
 /// The default branch, with its local ref and then its remote counterpart.
-fn anchor_refs(dir: Option<&Path>, remote: &str) -> Option<(String, [String; 2])> {
-    let default = default_branch(dir, remote)?;
+fn anchor_refs(remote: &str) -> Option<(String, [String; 2])> {
+    let default = default_branch(remote)?;
     let refs = [
         format!("refs/heads/{default}"),
         format!("refs/remotes/{remote}/{default}"),
@@ -1348,127 +1113,66 @@ fn stale_from(
 /// [ADR 0002](../docs/adr/0002-staleness-is-anchored-to-the-default-branch.md)
 /// records why that is accepted rather than guessed at.
 pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
-    Ok(sweep(None, remote, None, None)?.stale)
+    Ok(sweep(remote, None)?.stale)
 }
 
-// Holding the directory open prevents inode reuse while the picker is open.
-pub(crate) struct Directory {
-    pub path: PathBuf,
-    handle: std::fs::File,
-}
-
-impl Directory {
-    pub(crate) fn open(path: PathBuf) -> std::io::Result<Self> {
-        let handle = std::fs::File::open(&path)?;
-        Ok(Self { path, handle })
-    }
-
-    pub(crate) fn unchanged(&self) -> bool {
-        use std::os::unix::fs::MetadataExt;
-
-        self.path.canonicalize().is_ok_and(|path| path == self.path)
-            && matches!((self.handle.metadata(), self.path.metadata()), (Ok(before), Ok(now))
-            if before.dev() == now.dev() && before.ino() == now.ino())
-    }
-}
-
+/// One `wt prune` run: a single fetch, then every worktree judged by the refs it left.
 pub(crate) struct Prune {
-    config: Vec<String>,
+    /// Each candidate's registration, keyed by its listed path.
+    pub admins: HashMap<PathBuf, PathBuf>,
+    common: PathBuf,
     pub fetch: FetchOutcome,
-    pub main: Option<PathBuf>,
-    protected: [Directory; 2],
-    pub registrations: HashMap<PathBuf, Directory>,
+    /// The shell's directory and perch's own, which no removal may contain.
+    protected: [PathBuf; 2],
     pub remote: String,
-    url: Option<String>,
     pub worktrees: Vec<Worktree>,
 }
 
-fn repository_root() -> AppResult<PathBuf> {
-    let root = run(&["rev-parse", "--show-toplevel"])
-        .or_else(|_| run(&["rev-parse", "--absolute-git-dir"]))?;
-    Ok(PathBuf::from(root.strip_suffix('\n').unwrap_or(&root)))
-}
-
 impl Prune {
-    pub(crate) fn start(preview: Option<&Path>, shell: &Path, cwd: &Path) -> AppResult<Self> {
-        let protected = [
-            Directory::open(shell.to_owned())?,
-            Directory::open(cwd.to_owned())?,
-        ];
+    pub(crate) fn start(shell: PathBuf, cwd: PathBuf) -> AppResult<Self> {
         let remote = current_remote(None, current_branch(None)?.as_deref());
-        let root = repository_root()?;
-        let config = config_entries(None);
-        let url = fetch_url(None, &root, &remote);
-        let fetch = prune_fetch(preview, &remote, &root, &config);
-        let worktrees = worktree_list()?;
-        let main = worktrees
-            .first()
-            .filter(|main| main.path != root)
-            .map(|main| main.path.clone());
+        let fetch = prune_fetch(&remote);
         Ok(Self {
-            config,
+            admins: HashMap::new(),
+            common: common_dir()?.canonicalize()?,
             fetch,
-            main,
-            protected,
-            registrations: HashMap::new(),
+            protected: [shell, cwd],
             remote,
-            url,
-            worktrees,
+            worktrees: worktree_list()?,
         })
     }
 
-    pub(crate) fn directories_unchanged(&self) -> bool {
-        self.protected.iter().all(Directory::unchanged)
+    pub(crate) fn sweep(&self) -> AppResult<Sweep> {
+        sweep(&self.remote, Some(&self.fetch))
     }
 
-    // Shared tracking refs only describe the server and refspecs that populated them.
-    pub(crate) fn covers(&self, wt: &Worktree, admin: &Path) -> bool {
-        let Some(name) = wt.branch.as_deref() else {
-            return true;
-        };
-        if self.config.is_empty() {
-            return false;
-        }
-        let config = config_entries(Some(admin));
-        let tracked = config
-            .iter()
-            .any(|entry| branch_config_key(config_key(entry)) == Some((name, "remote")));
-        let fetch = format!("remote.{}.fetch", self.remote);
-        let tracking = |entry: &&String| {
-            let key = config_key(entry);
-            (tracked && key == fetch)
-                || matches!(branch_config_key(key), Some((branch, "remote" | "merge")) if branch == name)
-        };
-        let main = self.main.as_deref().map(|dir| config_entries(Some(dir)));
-        for other in main.iter().chain([&config]) {
-            if other.is_empty()
-                || other.iter().any(|entry| {
-                    config_key(entry) == "perch.keep" && config_value(entry) == Some(name)
-                })
-                || !other
-                    .iter()
-                    .filter(tracking)
-                    .eq(self.config.iter().filter(tracking))
-            {
-                return false;
-            }
-        }
-        !tracked
-            || (self.url.is_some() && self.url == fetch_url(Some(admin), &wt.path, &self.remote))
+    /// The registration removing `wt` would delete, unless either holds a protected directory.
+    pub(crate) fn registration(&self, wt: &Worktree, worktrees: &[Worktree]) -> Option<PathBuf> {
+        let admin = wt.prune_registration(&self.common, worktrees)?;
+        let root = wt.path.canonicalize().unwrap_or_else(|_| wt.path.clone());
+        let inside = |dir: &Path| dir.starts_with(&root) || dir.starts_with(&admin);
+        // Resolved on every check, since a hook can move either directory.
+        let spared = self.protected.iter().any(|dir| {
+            dir.canonicalize().map_or(true, |dir| inside(&dir))
+                || absolute_git_dir(dir).is_some_and(|git_dir| inside(&git_dir))
+        });
+        (!spared).then_some(admin)
     }
-}
 
-fn fetch_url(dir: Option<&Path>, root: &Path, remote: &str) -> Option<String> {
-    let url = remote_url(dir, remote)?;
-    if Path::new(&url).is_absolute() || !names_one_repository(&url) {
-        return root
-            .join(url)
-            .canonicalize()
-            .ok()?
-            .to_str()
-            .map(String::from);
+    /// Whether the worktree at `path` is listed as assessed and still qualifies with the same registration.
+    pub(crate) fn still_removable(&self, path: &Path) -> AppResult<bool> {
+        let (Some(assessed), Some(admin)) = (
+            self.worktrees.iter().find(|wt| wt.path == path),
+            self.admins.get(path),
+        ) else {
+            return Ok(false);
+        };
+        let worktrees = worktree_list()?;
+        if !worktrees.contains(assessed) || !self.sweep()?.qualifies(assessed) {
+            return Ok(false);
+        }
+        Ok(self.registration(assessed, &worktrees).as_ref() == Some(admin))
     }
-    Some(url)
 }
 
 pub(crate) struct Sweep {
@@ -1478,7 +1182,7 @@ pub(crate) struct Sweep {
 }
 
 impl Sweep {
-    pub(crate) fn qualifies(&self, dir: Option<&Path>, wt: &Worktree) -> bool {
+    pub(crate) fn qualifies(&self, wt: &Worktree) -> bool {
         match &wt.branch {
             Some(name) => {
                 !self.protected.contains(name)
@@ -1487,7 +1191,7 @@ impl Sweep {
             None => self
                 .anchor
                 .as_deref()
-                .is_some_and(|anchor| wt.reached_by(dir, anchor)),
+                .is_some_and(|anchor| wt.reached_by(anchor)),
         }
     }
 }
@@ -1504,37 +1208,28 @@ fn excludes_upstream(refspec: &str, upstream: &str) -> bool {
     }
 }
 
-pub(crate) fn sweep(
-    dir: Option<&Path>,
-    remote: &str,
-    only: Option<&str>,
-    fetch: Option<&FetchOutcome>,
-) -> AppResult<Sweep> {
-    let mut protected = kept_branches(dir, remote);
+fn sweep(remote: &str, fetch: Option<&FetchOutcome>) -> AppResult<Sweep> {
+    let mut protected = kept_branches(remote);
     protected.extend(current_branch(None)?);
 
-    let pattern = format!("refs/heads/{}", only.unwrap_or_default());
-    let refs_output = read_branch_refs(dir, &pattern)?;
+    let refs_output = read_branch_refs()?;
     let config_output = read_upstream_config()?;
     let refs = branch_refs(&refs_output);
     let unfetched: HashSet<&str> = unfetched_upstreams(&refs, &config_output)
         .into_keys()
         .collect();
 
-    let resolved = merged_anchor(dir, remote);
+    let resolved = merged_anchor(remote);
     let (merged, anchor_tip) = match &resolved {
         Some((anchor_ref, _)) => (
-            run_in(
-                dir,
-                &[
-                    "for-each-ref",
-                    "--format=%(refname:strip=2)",
-                    "--merged",
-                    anchor_ref,
-                    &pattern,
-                ],
-            )?,
-            rev_parse(dir, anchor_ref)?,
+            run(&[
+                "for-each-ref",
+                "--format=%(refname:strip=2)",
+                "--merged",
+                anchor_ref,
+                "refs/heads/",
+            ])?,
+            rev_parse(None, anchor_ref)?,
         ),
         None => (String::new(), String::new()),
     };
@@ -1598,16 +1293,20 @@ pub(crate) fn config_values(key: &str) -> Vec<String> {
 }
 
 #[must_use]
-pub(crate) fn default_branch(dir: Option<&Path>, remote: &str) -> Option<String> {
+pub(crate) fn default_branch(remote: &str) -> Option<String> {
     let head_ref = format!("refs/remotes/{remote}/HEAD");
     let prefix = format!("refs/remotes/{remote}/");
-    let output = run_in(dir, &["symbolic-ref", &head_ref]).ok()?;
+    let output = run(&["symbolic-ref", &head_ref]).ok()?;
     output.trim().strip_prefix(&prefix).map(str::to_string)
 }
 
-fn kept_branches(dir: Option<&Path>, remote: &str) -> HashSet<String> {
+/// Branches held back from the cleanup sweep: `perch.keep` entries, plus the
+/// remote's default branch. Private, and read by [`sweep`] alone — keeping is
+/// about the sweep and nothing else, so nothing that draws a picker or removes
+/// a named branch may consult it. See ADR 0011.
+fn kept_branches(remote: &str) -> HashSet<String> {
     let mut kept: HashSet<String> = config_values("perch.keep").into_iter().collect();
-    if let Some(default) = default_branch(dir, remote) {
+    if let Some(default) = default_branch(remote) {
         kept.insert(default);
     }
     kept
@@ -1628,32 +1327,14 @@ pub struct Worktree {
 }
 
 impl Worktree {
-    fn reached_by(&self, dir: Option<&Path>, anchor: &str) -> bool {
+    fn reached_by(&self, anchor: &str) -> bool {
         self.head
             .as_ref()
-            .is_some_and(|head| run_in(dir, &["merge-base", "--is-ancestor", head, anchor]).is_ok())
-    }
-
-    pub(crate) fn still_qualifies(&self, remote: &str, fetch: &FetchOutcome) -> AppResult<bool> {
-        if let Some(branch) = &self.branch {
-            return Ok(sweep(None, remote, Some(branch), Some(fetch))?.qualifies(None, self));
-        }
-        let Some((anchor, _)) = merged_anchor(None, remote) else {
-            return Ok(false);
-        };
-        Ok(self.reached_by(None, &anchor))
-    }
-
-    pub(crate) fn still_registered(&self, admin: &Directory) -> AppResult<bool> {
-        let worktrees = worktree_list()?;
-        let common = common_dir()?.canonicalize()?;
-        Ok(worktrees.contains(self)
-            && admin.unchanged()
-            && self.prune_registration(&common, &worktrees).as_ref() == Some(&admin.path))
+            .is_some_and(|head| run(&["merge-base", "--is-ancestor", head, anchor]).is_ok())
     }
 
     // A registration can outlive its checkout and the path can become a different repository.
-    pub(crate) fn prune_registration(&self, common: &Path, worktrees: &[Self]) -> Option<PathBuf> {
+    fn prune_registration(&self, common: &Path, worktrees: &[Self]) -> Option<PathBuf> {
         if self.is_main || self.locked {
             return None;
         }
@@ -1703,41 +1384,19 @@ impl Worktree {
 
     fn registration(&self, common: &Path) -> Option<PathBuf> {
         let registrations = common.join("worktrees");
-        let gitfile = self.path.join(".git");
-        if self.prunable {
-            if !matches!(self.path.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound) {
-                return None;
-            }
-            return std::fs::read_dir(registrations)
-                .ok()?
-                .flatten()
-                .map(|entry| entry.path())
-                .find(|admin| self.registered_at(admin));
+        if !self.prunable {
+            let admin = absolute_git_dir(&self.path)?;
+            return (admin.parent()? == registrations).then_some(admin);
         }
-        if !gitfile.symlink_metadata().ok()?.is_file() {
+        if !matches!(self.path.symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound) {
             return None;
         }
-        let resolved = run(&[
-            "rev-parse",
-            "--resolve-git-dir",
-            path_to_str(&gitfile).ok()?,
-        ])
-        .ok()?;
-        let admin = PathBuf::from(resolved.trim_end_matches('\n'))
-            .canonicalize()
-            .ok()?;
-        (admin.parent()? == registrations && self.registered_at(&admin)).then_some(admin)
-    }
-
-    fn registered_at(&self, admin: &Path) -> bool {
-        let Some(registered) = registered_path(admin) else {
-            return false;
-        };
         let gitfile = self.path.join(".git");
-        if self.prunable {
-            return registered == gitfile;
-        }
-        gitfile.canonicalize().is_ok_and(|path| path == registered)
+        std::fs::read_dir(registrations)
+            .ok()?
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|admin| registered_path(admin).is_some_and(|path| path == gitfile))
     }
 }
 
@@ -2065,7 +1724,7 @@ fn unfetched_upstreams<'a>(
 /// to give.
 pub fn unmerged_branches(dir: Option<&Path>) -> AppResult<Refusals> {
     let merged_output = run_in(dir, &["branch", "--format=%(refname:strip=2)", "--merged"])?;
-    let refs_output = read_branch_refs(dir, "refs/heads/")?;
+    let refs_output = read_branch_refs()?;
     let config_output = read_upstream_config().unwrap_or_default();
     let refs = branch_refs(&refs_output);
     let unfetched = unfetched_upstreams(&refs, &config_output);
@@ -2160,18 +1819,20 @@ pub enum ProofRef {
 /// The anchor's local copy is asked first, then its remote counterpart: a forge
 /// merge lands on the remote, so a local copy left unpulled has never seen it.
 ///
-/// A preview supplies its own refs and objects but uses the main checkout's attributes.
+/// `dir` must be the worktree the delete will run from, so what is proven here
+/// and what is re-checked there are read through the same root. Refs are shared,
+/// so the two agree anyway; asking from one place is what keeps that a fact
+/// rather than a coincidence.
 #[must_use]
 pub fn equivalent_branches(
     dir: Option<&Path>,
-    main: Option<&Path>,
     remote: &str,
     candidates: &[&str],
 ) -> HashMap<String, Proof> {
     if candidates.is_empty() {
         return HashMap::new();
     }
-    let Some((_, refs)) = anchor_refs(dir, remote) else {
+    let Some((_, refs)) = anchor_refs(remote) else {
         return HashMap::new();
     };
     let anchors: Vec<(String, String)> = refs
@@ -2195,7 +1856,7 @@ pub fn equivalent_branches(
             // another. The name is kept only for that later re-check.
             let (anchor_tip, anchor_ref) = usable
                 .into_iter()
-                .find(|(anchor_tip, _)| equivalent_to(dir, main, anchor_tip, &tip))?;
+                .find(|(anchor_tip, _)| equivalent_to(dir, anchor_tip, &tip))?;
             let proof = Proof {
                 against: ProofRef::Local(anchor_ref.clone()),
                 against_tip: anchor_tip.clone(),
@@ -2342,7 +2003,7 @@ pub(crate) fn proof_ref_tip(dir: Option<&Path>, against: &ProofRef) -> Option<St
 /// `anchor` is a resolved commit, not a ref name, so every question is asked of
 /// the same anchor the [`Proof`] will record. Every step is a question, so a git
 /// that refuses one answers "not equivalent" and says nothing about it.
-fn equivalent_to(dir: Option<&Path>, main: Option<&Path>, anchor: &str, tip: &str) -> bool {
+fn equivalent_to(dir: Option<&Path>, anchor: &str, tip: &str) -> bool {
     if run_in(dir, &["merge-base", "--is-ancestor", tip, anchor]).is_ok() {
         return true;
     }
@@ -2352,20 +2013,11 @@ fn equivalent_to(dir: Option<&Path>, main: Option<&Path>, anchor: &str, tip: &st
     else {
         return false;
     };
-    patch_landed(dir, main, anchor, tip, &base)
+    patch_landed(dir, anchor, tip, &base)
         || touched_paths(dir, &base, tip).is_some_and(|touched| {
             content_present(dir, anchor, tip, &touched)
-                || merge_adds_nothing(dir, main, anchor, tip, &base, &touched)
+                || merge_adds_nothing(dir, anchor, tip, &base, &touched)
         })
-}
-
-// Use main's identity and attributes while keeping preview objects in the temporary repository.
-fn run_probe(dir: Option<&Path>, main: Option<&Path>, args: &[&str]) -> Option<String> {
-    let mut command = git_cmd(main);
-    if dir != main {
-        command.env("GIT_OBJECT_DIRECTORY", dir?.join(".git/objects"));
-    }
-    output_text(args.first()?, command.args(args).output().ok()?).ok()
 }
 
 /// Whether the anchor already carries the branch's patch.
@@ -2385,17 +2037,10 @@ fn run_probe(dir: Option<&Path>, main: Option<&Path>, args: &[&str]) -> Option<S
 /// force-delete. So `cherry` is used to *find* the commit that carries the patch
 /// — asking it the other way round names it — and the two are then compared
 /// verbatim, whitespace and all.
-fn patch_landed(
-    dir: Option<&Path>,
-    main: Option<&Path>,
-    anchor: &str,
-    tip: &str,
-    base: &str,
-) -> bool {
+fn patch_landed(dir: Option<&Path>, anchor: &str, tip: &str, base: &str) -> bool {
     let landed = || {
-        let probe = run_probe(
+        let probe = run_in(
             dir,
-            main,
             &[
                 "commit-tree",
                 &format!("{tip}^{{tree}}"),
@@ -2404,9 +2049,11 @@ fn patch_landed(
                 "-m",
                 "perch: equivalence probe",
             ],
-        )?;
+        )
+        .ok()?;
         let probe = probe.trim();
-        if !run_probe(dir, main, &["cherry", anchor, probe])?
+        if !run_in(dir, &["cherry", anchor, probe])
+            .ok()?
             .lines()
             .next()?
             .starts_with('-')
@@ -2415,12 +2062,12 @@ fn patch_landed(
         }
         // Asked this way round, `-` marks the anchor-side commits whose patch the
         // probe already carries: the landing commits themselves.
-        let matches = run_probe(dir, main, &["cherry", probe, anchor])?;
-        let wanted = verbatim_patch_id(dir, main, "diff", &[base, tip])?;
+        let matches = run_in(dir, &["cherry", probe, anchor]).ok()?;
+        let wanted = verbatim_patch_id(dir, "diff", &[base, tip])?;
         let exact = matches
             .lines()
             .filter_map(|l| l.strip_prefix("- "))
-            .any(|sha| verbatim_patch_id(dir, main, "show", &[sha]).is_some_and(|id| id == wanted));
+            .any(|sha| verbatim_patch_id(dir, "show", &[sha]).is_some_and(|id| id == wanted));
         Some(exact)
     };
     landed().unwrap_or(false)
@@ -2435,16 +2082,11 @@ fn patch_landed(
 /// reads: a textconv driver that renders two files alike would otherwise make an
 /// exact comparison agree about content that differs, which is the whole thing
 /// this comparison exists to catch.
-fn verbatim_patch_id(
-    dir: Option<&Path>,
-    main: Option<&Path>,
-    command: &str,
-    rest: &[&str],
-) -> Option<String> {
+fn verbatim_patch_id(dir: Option<&Path>, command: &str, rest: &[&str]) -> Option<String> {
     let mut args = vec![command];
     args.extend(UNSHRINKABLE);
     args.extend(rest);
-    let diff = run_probe(dir, main, &args)?;
+    let diff = run_in(dir, &args).ok()?;
     let output = run_with_stdin(dir, &["patch-id", "--verbatim"], diff.as_bytes()).ok()?;
     output.split_whitespace().next().map(str::to_string)
 }
@@ -2506,14 +2148,13 @@ fn content_present(dir: Option<&Path>, anchor: &str, tip: &str, touched: &[Strin
 /// one that may run on any touched path proves nothing; ADR 0005 has the limits.
 fn merge_adds_nothing(
     dir: Option<&Path>,
-    main: Option<&Path>,
     anchor: &str,
     tip: &str,
     base: &str,
     touched: &[String],
 ) -> bool {
     let adds_nothing = || {
-        let config = config_entries(main);
+        let config = config_entries(dir);
         // A repository's config is never empty, so this is a failed read.
         if config.is_empty() {
             return None;
@@ -2533,7 +2174,7 @@ fn merge_adds_nothing(
         }
         // The merge reads no attributes from the index, so neither may this.
         let no_index = PathBuf::from(
-            run_in(main, &["rev-parse", "--absolute-git-dir"])
+            run_in(dir, &["rev-parse", "--absolute-git-dir"])
                 .ok()?
                 .trim(),
         )
@@ -2544,7 +2185,7 @@ fn merge_adds_nothing(
         }
         let attrs = output_text(
             "check-attr",
-            git_cmd(main)
+            git_cmd(dir)
                 .args(["check-attr", "-z", "merge", "--"])
                 .args(touched)
                 .env("GIT_INDEX_FILE", &no_index)
@@ -2558,9 +2199,8 @@ fn merge_adds_nothing(
         }
         // ADR 0005 has why each of these is pinned.
         let merge_base = format!("--merge-base={base}");
-        let merged = run_probe(
+        let merged = run_in(
             dir,
-            main,
             &[
                 "-c",
                 "merge.renames=false",
@@ -2572,7 +2212,8 @@ fn merge_adds_nothing(
                 anchor,
                 tip,
             ],
-        )?;
+        )
+        .ok()?;
         let anchor_tree = resolve(dir, &format!("{anchor}^{{tree}}"))?;
         Some(merged.lines().next()? == anchor_tree)
     };
@@ -3138,13 +2779,6 @@ pub fn record_inherited_repository() {
     let _ = INHERITED_REPOSITORY.set(InheritedRepository { overrides, roots });
 }
 
-fn inherited_repository(dir: &Path) -> Option<&'static InheritedRepository> {
-    INHERITED_REPOSITORY.get().filter(|inherited| {
-        dir.canonicalize()
-            .is_ok_and(|canonical| inherited.roots.contains(&canonical))
-    })
-}
-
 /// A `git` command rooted in `dir`, clearing inherited repository variables unless they lead there.
 /// `GIT_CONFIG` always goes: only `git config` reads it (ADR 0016).
 pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
@@ -3154,18 +2788,11 @@ pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
         return cmd;
     };
     cmd.arg("-C").arg(dir);
-    let preview = PREVIEW_DIR
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_ref()
-        .filter(|preview| preview.dir.path() == dir)
-        .map(|preview| preview.inherit_history);
-    if preview.is_some() {
-        // The preview already has the includes resolved for the original checkout.
-        cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_CONFIG_NOSYSTEM", "1");
-    }
-    if let Some(inherited) = inherited_repository(dir) {
+    let inherited_here = INHERITED_REPOSITORY.get().filter(|inherited| {
+        dir.canonicalize()
+            .is_ok_and(|canonical| inherited.roots.contains(&canonical))
+    });
+    if let Some(inherited) = inherited_here {
         cmd.envs(
             inherited
                 .overrides
@@ -3175,11 +2802,6 @@ pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
         return cmd;
     }
     for name in REPOSITORY_VARIABLES {
-        if preview == Some(true)
-            && matches!(name, "GIT_NO_REPLACE_OBJECTS" | "GIT_REPLACE_REF_BASE")
-        {
-            continue;
-        }
         cmd.env_remove(name);
     }
     cmd

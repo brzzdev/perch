@@ -135,13 +135,9 @@ impl BranchRequest {
     }
 }
 
-struct PruneAssessment {
-    missing: HashMap<PathBuf, PathBuf>,
-    preview: Option<git::Preview>,
-}
-
 pub(crate) struct WorktreeRequest {
-    prune: Option<PruneAssessment>,
+    /// A prune's registrations by listed path, which carry a missing checkout's risk.
+    prune: Option<HashMap<PathBuf, PathBuf>>,
     worktrees: Vec<git::Worktree>,
     /// The directory perch runs in, which `.` names.
     cwd: Option<PathBuf>,
@@ -169,13 +165,9 @@ impl WorktreeRequest {
         }
     }
 
-    pub(crate) fn for_prune(
-        self,
-        preview: Option<git::Preview>,
-        missing: HashMap<PathBuf, PathBuf>,
-    ) -> Self {
+    pub(crate) fn for_prune(self, admins: HashMap<PathBuf, PathBuf>) -> Self {
         Self {
-            prune: Some(PruneAssessment { missing, preview }),
+            prune: Some(admins),
             ..self
         }
     }
@@ -256,10 +248,9 @@ enum RequestKind {
     Worktrees,
 }
 
-#[derive(Clone, Copy)]
-enum Reclamation<'a> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Reclamation {
     Background,
-    Prune(&'a git::Worktree, &'a git::Directory),
     Synchronous,
 }
 
@@ -582,38 +573,6 @@ struct PlannedLocal {
     upstream: Option<(UpstreamId, git::RemoteBranch)>,
 }
 
-impl PlannedLocal {
-    fn prune_reclamation<'a>(
-        &self,
-        prune: &'a git::Prune,
-        path: &Path,
-    ) -> AppResult<Option<Reclamation<'a>>> {
-        let Some(wt) = prune.worktrees.iter().find(|wt| wt.path == path) else {
-            return Ok(None);
-        };
-        let Some(registration) = prune.registrations.get(path) else {
-            return Ok(None);
-        };
-        if !wt.still_registered(registration)?
-            || !prune.covers(wt, &registration.path)
-            || !wt.still_qualifies(&prune.remote, &prune.fetch)?
-        {
-            return Ok(None);
-        }
-        if let WorktreeLicense::Shown { dirty, submodules } = self.license.worktree {
-            if wt.prunable {
-                let risk = Risk::missing(&registration.path);
-                if (risk.dirty && !dirty) || (risk.submodules && !submodules) {
-                    return Ok(None);
-                }
-            } else if !dirty && git::index_hides_files(path) {
-                return Ok(None);
-            }
-        }
-        Ok(Some(Reclamation::Prune(wt, registration)))
-    }
-}
-
 pub(crate) trait Reporter {
     fn emit(&mut self, line: String);
 
@@ -811,7 +770,13 @@ impl Pending {
         self.finish_with_steps(upstream, &mut steps, &mut reporter)
     }
 
-    fn prepare_handoff(&self) -> Result<Option<PathBuf>, FinishFailure> {
+    fn finish_with_steps(
+        self,
+        upstream: UpstreamChoice,
+        steps: &mut impl Steps,
+        reporter: &mut impl Reporter,
+    ) -> Result<Outcome, FinishFailure> {
+        let selected: HashSet<UpstreamId> = upstream.ids.into_iter().collect();
         let handoff = self
             .locals
             .iter()
@@ -824,44 +789,25 @@ impl Pending {
             env::set_current_dir(main).map_err(|error| FinishFailure::new(error.into(), None))?;
         }
 
-        Ok(handoff)
-    }
-
-    fn finish_with_steps(
-        self,
-        upstream: UpstreamChoice,
-        steps: &mut impl Steps,
-        reporter: &mut impl Reporter,
-    ) -> Result<Outcome, FinishFailure> {
-        let selected: HashSet<UpstreamId> = upstream.ids.into_iter().collect();
-        let handoff = self.prepare_handoff()?;
         let mut outcome = Outcome {
             failed: false,
             handoff,
         };
+        // Prune removes in place, so Git checks for edits at the moment of removal.
+        let reclamation = if self.kind == RequestKind::Worktrees && self.prune.is_none() {
+            Reclamation::Background
+        } else {
+            Reclamation::Synchronous
+        };
         for local in self.locals {
-            let reclamation = if let Some(prune) = &self.prune
-                && let Some(path) = local.target.path()
+            if let (Some(prune), Some(path)) = (&self.prune, local.target.path())
+                && !prune
+                    .still_removable(path)
+                    .map_err(|error| FinishFailure::new(error, None))?
             {
-                if !prune.directories_unchanged() {
-                    reporter.emit(
-                        "Stopped pruning because the shell or working directory moved.".into(),
-                    );
-                    break;
-                }
-                let Some(reclamation) = local
-                    .prune_reclamation(prune, path)
-                    .map_err(|e| FinishFailure::new(e, None))?
-                else {
-                    reporter.emit(format!("Kept {} (worktree changed)", display_path(path)));
-                    continue;
-                };
-                reclamation
-            } else if self.kind == RequestKind::Worktrees {
-                Reclamation::Background
-            } else {
-                Reclamation::Synchronous
-            };
+                reporter.emit(format!("Kept {} (worktree changed)", display_path(path)));
+                continue;
+            }
             let display_name = local.target.name().unwrap_or("this worktree");
             if let Some(error) = local.preparation_failure {
                 reporter.emit(format!(
@@ -890,9 +836,7 @@ impl Pending {
                 }
             };
             report.emit(self.main.as_deref(), reporter);
-            if let Some(error) = report.branch_error {
-                return Err(FinishFailure::new(error, outcome.handoff));
-            }
+
             let local_deleted = report.branch_removed();
             let selected_upstream = local
                 .upstream
@@ -1157,14 +1101,16 @@ fn stale_ground_label(ground: git::Ground) -> &'static str {
     }
 }
 
+/// Whether an unfetched upstream is asked of its server, and whether an
+/// unreadable mergedness check leaves every branch unmerged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BranchCheck<'a> {
+enum BranchCheck {
     AskServer,
     Local,
-    Prune { preview: Option<&'a Path> },
+    Prune,
 }
 
-impl BranchCheck<'_> {
+impl BranchCheck {
     fn for_target(target: Option<&str>) -> Self {
         if target.is_some() {
             Self::AskServer
@@ -1188,19 +1134,15 @@ impl BranchJudgement {
     fn read<'a>(
         main: Option<&Path>,
         remote: &str,
-        check: BranchCheck<'_>,
+        check: BranchCheck,
         deletable: impl Iterator<Item = &'a str>,
     ) -> Self {
-        let dir = match check {
-            BranchCheck::Prune { preview } => preview.or(main),
-            _ => main,
-        };
         let Ok(git::Refusals {
             unfetched,
             unmerged,
-        }) = git::unmerged_branches(dir)
+        }) = git::unmerged_branches(main)
         else {
-            if !matches!(check, BranchCheck::Prune { .. }) {
+            if check != BranchCheck::Prune {
                 return Self::default();
             }
             return Self {
@@ -1213,7 +1155,7 @@ impl BranchJudgement {
         let candidates: Vec<&str> = deletable
             .filter(|name| unmerged.contains_key(*name))
             .collect();
-        let mut proven = git::equivalent_branches(dir, main, remote, &candidates);
+        let mut proven = git::equivalent_branches(main, remote, &candidates);
         if check == BranchCheck::AskServer {
             let unproven: Vec<_> = candidates
                 .into_iter()
@@ -1388,7 +1330,7 @@ fn resolve_worktree_target(
 }
 
 fn build_worktree_assessment(
-    mut request: WorktreeRequest,
+    request: WorktreeRequest,
     mut worktree_dirty: impl FnMut(&Path) -> bool,
     mut worktree_submodules: impl FnMut(&Path) -> bool,
 ) -> AppResult<Assessment> {
@@ -1420,11 +1362,10 @@ fn build_worktree_assessment(
     let judgement = BranchJudgement::read(
         Some(&main),
         &remote,
-        match &request.prune {
-            Some(prune) => BranchCheck::Prune {
-                preview: prune.preview.as_ref().map(git::Preview::path),
-            },
-            None => BranchCheck::for_target(request.target.as_deref()),
+        if request.prune.is_some() {
+            BranchCheck::Prune
+        } else {
+            BranchCheck::for_target(request.target.as_deref())
         },
         removable
             .iter()
@@ -1432,10 +1373,6 @@ fn build_worktree_assessment(
             .filter(|(index, _)| reachable(*index))
             .filter_map(|(_, (worktree, _))| worktree.branch.as_deref()),
     );
-    // TMPDIR can be inside a checkout whose dirtiness is about to be measured.
-    if let Some(prune) = &mut request.prune {
-        prune.preview = None;
-    }
     let (mut raw, mut locals) = (Vec::new(), Vec::new());
     for (index, (worktree, contains_cwd)) in removable.into_iter().enumerate() {
         let contains_shell = contains_dir(&worktree, request.shell_directory.as_deref());
@@ -1444,7 +1381,8 @@ fn build_worktree_assessment(
         if let Some(admin) = request
             .prune
             .as_ref()
-            .and_then(|prune| prune.missing.get(&worktree.path))
+            .filter(|_| worktree.prunable)
+            .and_then(|admins| admins.get(&worktree.path))
         {
             risk = Risk::missing(admin);
         } else if !worktree.prunable && reachable(index) {
@@ -1494,15 +1432,12 @@ fn build_worktree_assessment(
     })
 }
 
-pub(super) fn contains_dir(worktree: &git::Worktree, dir: Option<&Path>) -> bool {
-    let Some(dir) = dir else {
-        return false;
-    };
+fn contains_dir(worktree: &git::Worktree, dir: Option<&Path>) -> bool {
     let path = worktree
         .path
         .canonicalize()
         .unwrap_or_else(|_| worktree.path.clone());
-    dir.starts_with(path)
+    dir.is_some_and(|dir| dir.starts_with(path))
 }
 
 /// A worktree picker row's name: its branch, or its path where it is detached.
@@ -1648,7 +1583,6 @@ struct Report<'a> {
     target: Target<'a>,
     worktree: Option<git::WorktreeRemoveOutcome>,
     branch: Option<git::BranchDeleteOutcome>,
-    branch_error: Option<Error>,
 }
 
 impl Report<'_> {
@@ -1828,29 +1762,22 @@ impl Steps for GitSteps {
 fn remove<'a>(
     target: Target<'a>,
     license: &License,
-    reclamation: Reclamation<'_>,
+    reclamation: Reclamation,
     steps: &mut impl Steps,
 ) -> AppResult<Report<'a>> {
     let mut report = Report {
         target,
         worktree: None,
         branch: None,
-        branch_error: None,
     };
 
     if let Some(path) = target.path() {
         let worktree = match reclamation {
-            Reclamation::Background => remove_worktree_in_background(path, license, steps)?,
-            Reclamation::Synchronous | Reclamation::Prune(..) => {
+            Reclamation::Synchronous => {
                 let state = steps.worktree_state(path);
-                if let Reclamation::Prune(expected, admin) = reclamation
-                    && !expected.still_registered(admin)?
-                {
-                    git::WorktreeRemoveOutcome::Failed("worktree changed".into())
-                } else {
-                    steps.remove_worktree(path, worktree_forcing(state, license.worktree))?
-                }
+                steps.remove_worktree(path, worktree_forcing(state, license.worktree))?
             }
+            Reclamation::Background => remove_worktree_in_background(path, license, steps)?,
         };
         report.worktree = Some(worktree);
         if !report.worktree_removed() {
@@ -1876,21 +1803,16 @@ fn remove<'a>(
             BranchLicense::Proven(proof)
                 if steps.proof_ref_tip(&proof.against).as_ref() == Some(&proof.against_tip) =>
             {
-                match steps.delete_branch_at(branch, &proof.tip) {
-                    Ok(Some(outcome)) => Ok(outcome),
-                    Ok(None) => steps.delete_branch(branch, Forcing::Unforced),
-                    Err(error) => Err(error),
+                match steps.delete_branch_at(branch, &proof.tip)? {
+                    Some(outcome) => Ok(outcome),
+                    None => steps.delete_branch(branch, Forcing::Unforced),
                 }
             }
             BranchLicense::None | BranchLicense::Proven(_) => {
                 steps.delete_branch(branch, Forcing::Unforced)
             }
         };
-        match outcome {
-            Ok(outcome) => report.branch = Some(outcome),
-            Err(error) if report.worktree_removed() => report.branch_error = Some(error),
-            Err(error) => return Err(error),
-        }
+        report.branch = Some(outcome?);
     }
 
     Ok(report)
@@ -3222,14 +3144,12 @@ mod tests {
         let mut steps = FakeSteps::new();
         steps.branch_error = true;
 
-        let mut reporter = EventReporter::default();
         let Err(failure) =
-            pending.finish_with_steps(UpstreamChoice::keep(), &mut steps, &mut reporter)
+            pending.finish_with_steps(UpstreamChoice::keep(), &mut steps, &mut SilentReporter)
         else {
             panic!("the branch process failure should stay fatal");
         };
 
-        assert_eq!(reporter.events, ["outcome", "hook"]);
         assert_eq!(failure.handoff(), Some(main.as_path()));
         assert_eq!(
             failure.into_error().to_string(),

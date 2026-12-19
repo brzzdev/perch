@@ -95,40 +95,28 @@ pub(super) struct Staged {
     pub(super) _lock: Option<File>,
 }
 
-// A staged checkout may already be missing beneath a symlinked parent.
-pub(super) fn resolve_parent(path: &Path) -> PathBuf {
-    match (
-        path.parent().and_then(|p| p.canonicalize().ok()),
-        path.file_name(),
-    ) {
-        (Some(parent), Some(name)) => parent.join(name),
-        _ => path.to_owned(),
+/// Start a worker for every durable record left by an earlier Removal. Starting
+/// workers is best-effort and never waits for a lock or for file reclamation.
+pub(super) fn retry() {
+    let Ok(config) = repository_config() else {
+        return;
+    };
+    let Ok(records) = configured_records(&config) else {
+        return;
+    };
+    for record in records {
+        let _ = spawn_worker(&record);
     }
 }
 
-/// Staged registrations belong to recovery even when a retry is deferred.
-pub(super) fn recover(retry_from: Option<&[&Path]>) -> AppResult<Vec<PathBuf>> {
-    let common = git::common_dir()?.canonicalize()?;
-    let registrations = common.join("worktrees");
-    let mut staged = Vec::new();
-    for record in configured_records(&common.join("config"))? {
-        if record.state == State::Staged {
-            staged.push(resolve_parent(&record.original));
-        }
-        let Some(protected) = retry_from else {
-            continue;
-        };
-        let trash = resolve_parent(&record.trash);
-        if protected.iter().any(|dir| {
-            dir.starts_with(&trash)
-                || trash.starts_with(dir)
-                || (record.state == State::Staged && dir.starts_with(&registrations))
-        }) {
-            continue;
-        }
-        let _ = spawn_worker(&record);
-    }
-    Ok(staged)
+/// Checkouts an earlier Removal moved aside but has not yet deregistered.
+pub(super) fn staged() -> AppResult<Vec<PathBuf>> {
+    let records = configured_records(&repository_config()?)?;
+    Ok(records
+        .into_iter()
+        .filter(|record| record.state == State::Staged)
+        .map(|record| record.original)
+        .collect())
 }
 
 /// Record and move `original` to a hidden sibling on the same volume.

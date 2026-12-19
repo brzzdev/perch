@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::env;
 use std::path::{Path, PathBuf};
 
@@ -219,53 +219,23 @@ const WOULD_KEEP: &str = "Would keep";
 pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -> AppResult<()> {
     let shell = shell_directory
         .ok_or_else(|| std::io::Error::other("cannot locate the shell directory"))?
-        .canonicalize()?;
-    let cwd = env::current_dir()?.canonicalize()?;
-    let mut protected = vec![shell.as_path(), cwd.as_path()];
-    protected.dedup();
-    let admins: Vec<_> = protected
-        .iter()
-        .filter_map(|dir| git::absolute_git_dir(dir))
-        .collect();
-    protected.extend(admins.iter().map(PathBuf::as_path));
-    let preview = if options.dry_run {
-        let worktrees = git::worktree_list()?;
-        Some(git::preview_repository(&main_of(&worktrees)?.path)?)
-    } else {
-        None
-    };
-    let dir = preview.as_ref().map(git::Preview::path);
-    let mut prune = git::Prune::start(dir, &shell, &cwd)?;
-    let retry = !options.dry_run && prune.directories_unchanged();
-    let staged = super::reclamation::recover(retry.then_some(&protected))?;
+        .to_owned();
+    let mut prune = git::Prune::start(shell, env::current_dir()?)?;
     report_fetch_failure(&prune.fetch);
-    let sweep = git::sweep(dir, &prune.remote, None, Some(&prune.fetch))?;
-    let common = git::common_dir()?.canonicalize()?;
-    let mut missing = HashMap::new();
+    let staged = super::reclamation::staged()?;
+    let sweep = prune.sweep()?;
     let mut candidates = Vec::new();
     for wt in &prune.worktrees {
         if wt.is_main {
             candidates.push(wt.clone());
             continue;
         }
-        let qualifies = sweep.qualifies(dir, wt);
+        let qualifies = sweep.qualifies(wt);
         if qualifies
-            && (staged.is_empty()
-                || !staged.contains(&super::reclamation::resolve_parent(&wt.path)))
-            && !removal::contains_dir(wt, Some(&shell))
-            && (cwd == shell || !removal::contains_dir(wt, Some(&cwd)))
-            && let Some(admin) = wt.prune_registration(&common, &prune.worktrees)
-            && !protected.iter().any(|dir| dir.starts_with(&admin))
-            && prune.covers(wt, &admin)
+            && !staged.contains(&wt.path)
+            && let Some(admin) = prune.registration(wt, &prune.worktrees)
         {
-            if wt.prunable {
-                missing.insert(wt.path.clone(), admin.clone());
-            }
-            if !options.dry_run {
-                prune
-                    .registrations
-                    .insert(wt.path.clone(), git::Directory::open(admin)?);
-            }
+            prune.admins.insert(wt.path.clone(), admin);
             candidates.push(wt.clone());
         } else if !qualifies && wt.branch.is_none() {
             let action = if options.dry_run { WOULD_KEEP } else { "Kept" };
@@ -278,15 +248,11 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
             eprintln!("{WOULD_KEEP} {}", display_path(&wt.path));
         }
     }
-    if let (Some(preview), Some(main)) = (&preview, &prune.main) {
-        preview.use_main_history(main, &common)?;
-    }
     let assessment = removal::assess(removal::Request::Worktrees(
         removal::WorktreeRequest::new(candidates, None, None, git::Forcing::Unforced)
-            .for_prune(preview, missing),
+            .for_prune(prune.admins.clone()),
     ))?;
-    let choice = prune_choice(&assessment, options)?;
-    if let Some(choice) = choice {
+    if let Some(choice) = prune_choice(&assessment, options)? {
         assessment.choose(choice)?.finish_prune(prune)?;
     }
     Ok(())
@@ -609,7 +575,7 @@ fn fetch_start(
 
 /// The default branch on `remote`, which a new branch is cut from.
 fn new_branch_base(remote: &str) -> AppResult<String> {
-    let default = git::default_branch(None, remote).ok_or_else(|| Error::Git {
+    let default = git::default_branch(remote).ok_or_else(|| Error::Git {
         command: "worktree add".into(),
         message: format!("no default branch on {remote}; cannot pick a base"),
     })?;

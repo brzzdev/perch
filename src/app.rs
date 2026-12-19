@@ -6,7 +6,7 @@ use std::time::Duration;
 use console::{Key, StyledObject, Term, style};
 use indicatif::ProgressBar;
 
-use crate::grammar::{Invocation, Navigation, Verb, WorktreeDirectoryName};
+use crate::grammar::{Invocation, Navigation, PruneOptions, Verb, WorktreeDirectoryName};
 use crate::{AppResult, Error, forge, git};
 
 pub mod br;
@@ -84,9 +84,10 @@ pub(crate) fn run_invocation(
         &invocation,
         Invocation::Navigate(Navigation::Worktree { .. })
             | Invocation::ListWorktrees
+            | Invocation::PruneWorktrees(PruneOptions { dry_run: false, .. })
             | Invocation::RemoveWorktrees(_)
     ) {
-        let _ = reclamation::recover(Some(&[]));
+        reclamation::retry();
     }
 
     match invocation {
@@ -127,7 +128,6 @@ pub(crate) fn run_invocation(
 /// unwinding — the Ctrl-C handler, which `process::exit`s and so runs no
 /// destructor. A no-op where nothing is running.
 pub fn terminate_background_work() {
-    git::discard_preview();
     prefetch::terminate_active();
     #[cfg(unix)]
     crate::session::end_foreground();

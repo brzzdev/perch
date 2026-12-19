@@ -221,7 +221,13 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
         .ok_or_else(|| std::io::Error::other("cannot locate the shell directory"))?
         .canonicalize()?;
     let cwd = env::current_dir()?.canonicalize()?;
-    let protected = [shell.as_path(), cwd.as_path()];
+    let mut protected = vec![shell.as_path(), cwd.as_path()];
+    protected.dedup();
+    let admins: Vec<_> = protected
+        .iter()
+        .filter_map(|dir| git::absolute_git_dir(dir))
+        .collect();
+    protected.extend(admins.iter().map(PathBuf::as_path));
     let preview = if options.dry_run {
         let worktrees = git::worktree_list()?;
         Some(git::preview_repository(&main_of(&worktrees)?.path)?)
@@ -249,8 +255,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
             && !removal::contains_dir(wt, Some(&shell))
             && (cwd == shell || !removal::contains_dir(wt, Some(&cwd)))
             && let Some(admin) = wt.prune_registration(&common, &prune.worktrees)
-            && !shell.starts_with(&admin)
-            && !cwd.starts_with(&admin)
+            && !protected.iter().any(|dir| dir.starts_with(&admin))
             && prune.covers(wt, &admin)
         {
             if wt.prunable {

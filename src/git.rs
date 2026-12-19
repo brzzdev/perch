@@ -390,12 +390,13 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
         ],
     )?;
     let git_dir = preview.path().join(".git");
-    let mut objects = run(&[
+    let objects = run(&[
         "rev-parse",
         "--path-format=absolute",
         "--git-path",
         "objects",
     ])?;
+    let mut objects = format!("\"{}\"\n", quoted(objects.trim_end_matches('\n')));
     if std::env::var_os("GIT_ALTERNATE_OBJECT_DIRECTORIES").is_some() {
         // Git resolves relative and quoted alternate paths in the original repository.
         let stores = output_text(
@@ -456,16 +457,16 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
     Ok(preview)
 }
 
+fn quoted(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
 // Resolve includes in the original checkout and keep sensitive values off the command line.
 fn copy_preview_config(dir: &Path) -> AppResult<()> {
     use std::io::Write;
-
-    fn quoted(value: &str) -> String {
-        value
-            .replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', "\\n")
-    }
 
     let config = run(&["config", "--null", "--list", "--show-scope"])?;
     let mut file = std::fs::OpenOptions::new()
@@ -839,11 +840,12 @@ fn submodule_repository(
         .canonicalize()
         .ok()?;
     // Any other directory there would have git find the superproject instead.
-    let found = run_in(Some(&kept), &["rev-parse", "--absolute-git-dir"]).ok()?;
-    let found = PathBuf::from(found.trim_end_matches('\n'))
-        .canonicalize()
-        .ok()?;
-    (found == kept).then_some(kept)
+    (absolute_git_dir(&kept)? == kept).then_some(kept)
+}
+
+pub(crate) fn absolute_git_dir(dir: &Path) -> Option<PathBuf> {
+    let found = run_in(Some(dir), &["rev-parse", "--absolute-git-dir"]).ok()?;
+    Path::new(found.trim_end_matches('\n')).canonicalize().ok()
 }
 
 /// Fetches `commit` into the submodule repository at `repository` unless it is
@@ -1696,6 +1698,22 @@ pub fn worktree_list_in(dir: Option<&Path>) -> AppResult<Vec<Worktree>> {
     }
     worktrees.extend(current);
     Ok(worktrees)
+}
+
+// Both status and unforced worktree removal trust assume-unchanged and skip-worktree.
+pub(crate) fn index_hides_files(path: &Path) -> bool {
+    let Ok(output) = git_cmd(Some(path)).args(["ls-files", "-v", "-z"]).output() else {
+        return true;
+    };
+    !output.status.success() || output.stdout.split(|b| *b == 0).any(|entry| {
+        if let Some(name) = entry.strip_prefix(b"S ") {
+            let Ok(name) = std::str::from_utf8(name) else {
+                return true;
+            };
+            return !matches!(path.join(name).symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound);
+        }
+        entry.first().is_some_and(u8::is_ascii_lowercase)
+    })
 }
 
 pub(crate) fn index_dirty(admin: &Path) -> bool {

@@ -2910,6 +2910,13 @@ fn wt_prune_keeps_detached_work_outside_the_anchor_and_protects_the_shell() {
     assert!(!stdout_str(&list).contains("missing"));
     assert!(stdout_str(&list).contains("orphan"), "{stderr}");
 
+    let moved = shell.with_file_name("moved");
+    fs::rename(shell, &moved).unwrap();
+    git(&moved, &["rev-parse", "--absolute-git-dir"]);
+    let output = perch_args(&moved, &["-C", work.to_str().unwrap(), "wt", "prune"]);
+    assert!(output.status.success(), "{}", stderr_str(&output));
+    git(&moved, &["rev-parse", "--absolute-git-dir"]);
+
     let nested = add_worktree_detached(&work, parent.path(), "fix/login");
     let shell = nested.parent().unwrap();
     let output = perch_args(shell, &["-C", work.to_str().unwrap(), "wt", "prune"]);
@@ -2925,6 +2932,9 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
     let (_bare, parent, work) = setup_with_parent();
     let clean = add_worktree_detached(&work, parent.path(), "clean");
     let dirty = add_worktree(&work, &parent, "dirty");
+    let hidden = add_worktree(&work, &parent, "hidden");
+    git(&hidden, &["update-index", "--assume-unchanged", "file.txt"]);
+    fs::write(hidden.join("file.txt"), "mine").unwrap();
     let kept = add_worktree(&work, &parent, "kept");
     commit_in(&work, "advance", "advance the anchor");
     let live = add_worktree(&work, &parent, "published");
@@ -2966,8 +2976,9 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
             .any(|line| line.contains("dirty") && line.contains('●')),
         "{text}"
     );
+    assert_eq!(fs::read_to_string(hidden.join("file.txt")).unwrap(), "mine");
     let forced = perch_args(&work, &["wt", "prune", "--force"]);
-    assert!(forced.status.success() && !dirty.exists() && kept.exists());
+    assert!(forced.status.success() && !dirty.exists() && !hidden.exists() && kept.exists());
     let branches = branch_listing(&work);
     assert!(branches.contains("kept") && !branches.contains("dirty"));
     assert!(local_branch_exists(&work, "published"));

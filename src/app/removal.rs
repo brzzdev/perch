@@ -605,11 +605,13 @@ impl PlannedLocal {
         {
             return Ok(None);
         }
-        if wt.prunable
-            && let WorktreeLicense::Shown { dirty, submodules } = self.license.worktree
-        {
-            let risk = Risk::missing(&admin);
-            if (risk.dirty && !dirty) || (risk.submodules && !submodules) {
+        if let WorktreeLicense::Shown { dirty, submodules } = self.license.worktree {
+            if wt.prunable {
+                let risk = Risk::missing(&admin);
+                if (risk.dirty && !dirty) || (risk.submodules && !submodules) {
+                    return Ok(None);
+                }
+            } else if !dirty && git::index_hides_files(path) {
                 return Ok(None);
             }
         }
@@ -1439,7 +1441,8 @@ fn build_worktree_assessment(
         {
             risk = Risk::missing(admin);
         } else if !worktree.prunable && reachable(index) {
-            risk.dirty = worktree_dirty(&worktree.path);
+            risk.dirty = worktree_dirty(&worktree.path)
+                || (request.prune.is_some() && git::index_hides_files(&worktree.path));
             risk.submodules = worktree_submodules(&worktree.path);
         }
         risk.unmerged = unmerged;

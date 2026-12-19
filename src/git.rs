@@ -374,6 +374,9 @@ impl Preview {
 
     // The sweep runs in the caller, but branch deletion judges history from main.
     pub(crate) fn use_main_history(&self, main: &Path, common: &Path) -> AppResult<()> {
+        let git_dir = self.path().join(".git");
+        std::fs::copy(git_dir.join("config.init"), git_dir.join("config"))?;
+        copy_preview_config(&git_dir, Some(main))?;
         if INHERITED_REPOSITORY.get().is_none() || inherited_repository(main).is_some() {
             return Ok(());
         }
@@ -381,7 +384,7 @@ impl Preview {
             if std::env::var_os(variable).is_none() {
                 continue;
             }
-            let target = self.path().join(".git").join(name);
+            let target = git_dir.join(name);
             if target.try_exists()? {
                 std::fs::remove_file(&target)?;
             }
@@ -511,7 +514,8 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
     } else if let Ok(unborn) = run_in(Some(main), &["symbolic-ref", "HEAD"]) {
         run_in(dir, &["symbolic-ref", "HEAD", unborn.trim()])?;
     }
-    copy_preview_config(preview.path())?;
+    std::fs::copy(git_dir.join("config"), git_dir.join("config.init"))?;
+    copy_preview_config(&git_dir, None)?;
     Ok(preview)
 }
 
@@ -523,13 +527,13 @@ fn quoted(value: &str) -> String {
 }
 
 // Resolve includes in the original checkout and keep sensitive values off the command line.
-fn copy_preview_config(dir: &Path) -> AppResult<()> {
+fn copy_preview_config(git_dir: &Path, source: Option<&Path>) -> AppResult<()> {
     use std::io::Write;
 
-    let config = run(&["config", "--null", "--list", "--show-scope"])?;
+    let config = run_in(source, &["config", "--null", "--list", "--show-scope"])?;
     let mut file = std::fs::OpenOptions::new()
         .append(true)
-        .open(dir.join(".git/config"))?;
+        .open(git_dir.join("config"))?;
     let mut fields = config.split_terminator('\0');
     while let (Some(scope), Some(entry)) = (fields.next(), fields.next()) {
         let key = config_key(entry);
@@ -1367,7 +1371,7 @@ impl Directory {
 pub(crate) struct Prune {
     config: Vec<String>,
     pub fetch: FetchOutcome,
-    main: Option<PathBuf>,
+    pub main: Option<PathBuf>,
     protected: [Directory; 2],
     pub registrations: HashMap<PathBuf, Directory>,
     pub remote: String,

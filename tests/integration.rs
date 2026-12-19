@@ -3388,16 +3388,35 @@ fn wt_prune_previews_missing_branches_with_the_main_checkouts_history() {
     let caller = add_worktree_detached(&work, parent.path(), "caller");
     let shallow = parent.path().join("shallow");
     fs::write(&shallow, git(&work, &["rev-parse", "HEAD"]).stdout).unwrap();
-    let preview = perch_command(&caller, &["wt", "prune", "--dry-run"])
-        .env("GIT_SHALLOW_FILE", &shallow)
-        .output()
-        .unwrap();
-    let text = stderr_str(&preview);
-    assert!(
-        preview.status.success() && text.contains("Would remove ancestor"),
-        "{text}"
+    let check_preview = |preview: Output| {
+        let text = stderr_str(&preview);
+        assert!(
+            preview.status.success() && text.contains("Would remove ancestor"),
+            "{text}"
+        );
+        assert!(local_branch_exists(&work, "ancestor"));
+    };
+    let args = ["wt", "prune", "--dry-run"];
+    check_preview(
+        perch_command(&caller, &args)
+            .env("GIT_SHALLOW_FILE", &shallow)
+            .output()
+            .unwrap(),
     );
-    assert!(local_branch_exists(&work, "ancestor"));
+
+    git(&work, &["replace", "--graft", "HEAD"]);
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
+    git(
+        &work,
+        &["config", "--worktree", "core.useReplaceRefs", "false"],
+    );
+    check_preview(perch_args(&caller, &args));
+    let live = perch_args(&caller, &["wt", "prune"]);
+    assert!(
+        live.status.success() && !local_branch_exists(&work, "ancestor"),
+        "{}",
+        stderr_str(&live)
+    );
 }
 
 #[test]

@@ -578,11 +578,9 @@ impl PlannedLocal {
         if !prune.still_removable(path)? {
             return Ok(false);
         }
-        let dirt_shown = !matches!(
-            self.license.worktree,
-            WorktreeLicense::Shown { dirty: false, .. }
-        );
-        Ok(dirt_shown || !path.is_dir() || !git::index_hides_files(path))
+        Ok(self.license.worktree.permits_file_discard()
+            || !path.is_dir()
+            || !git::index_hides_files(path))
     }
 }
 

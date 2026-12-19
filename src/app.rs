@@ -82,8 +82,8 @@ pub(crate) fn run_invocation(
 ) -> AppResult<()> {
     if matches!(
         &invocation,
-        Invocation::Navigate(Navigation::Worktree { .. })
-            | Invocation::ListWorktrees
+        Invocation::ListWorktrees
+            | Invocation::Navigate(Navigation::Worktree { .. })
             | Invocation::PruneWorktrees(PruneOptions { dry_run: false, .. })
             | Invocation::RemoveWorktrees(_)
     ) {

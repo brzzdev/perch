@@ -3299,7 +3299,7 @@ fn wt_prune_never_fetches_into_local_branches() {
 
 #[test]
 fn wt_prune_requires_a_successful_fetch_covering_the_upstream_to_treat_it_as_gone() {
-    let (_bare, parent, work) = setup_with_parent();
+    let (bare, parent, work) = setup_with_parent();
     add_bare_remote(parent.path(), &work, "fork");
     let path = add_worktree(&work, &parent, "topic");
     git(&path, &["push", "-u", "fork", "topic"]);
@@ -3339,6 +3339,47 @@ fn wt_prune_requires_a_successful_fetch_covering_the_upstream_to_treat_it_as_gon
         output.status.success() && path.exists(),
         "{}",
         stderr_str(&output)
+    );
+
+    // Git refuses to update a shallow root, yet the fetch exits 0.
+    let source = parent.path().join("source");
+    git(
+        parent.path(),
+        &[
+            "clone",
+            bare.path().to_str().unwrap(),
+            source.to_str().unwrap(),
+        ],
+    );
+    git(&source, &["switch", "-c", "deep"]);
+    commit_in(&source, "first.txt", "first");
+    commit_in(&source, "second.txt", "second");
+    let mirror = parent.path().join("mirror.git");
+    git(
+        parent.path(),
+        &[
+            "clone",
+            "--bare",
+            "--depth",
+            "1",
+            "--no-single-branch",
+            &format!("file://{}", source.display()),
+            mirror.to_str().unwrap(),
+        ],
+    );
+    git(
+        &work,
+        &["remote", "add", "mirror", mirror.to_str().unwrap()],
+    );
+    git(&work, &["config", "branch.main.remote", "mirror"]);
+    add_worktree(&work, &parent, "deep");
+    git(&work, &["config", "branch.deep.remote", "mirror"]);
+    git(&work, &["config", "branch.deep.merge", "refs/heads/deep"]);
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        text.contains("shallow roots") && !text.contains("Would remove deep"),
+        "{text}"
     );
 }
 

@@ -455,10 +455,12 @@ fn fetch_once(command: &mut Command) -> FetchOutcome {
         Ok(output) => output,
         Err(e) => return FetchOutcome::Failed(e.to_string()),
     };
-    if output.status.success() {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Git warns and still succeeds when it refuses a ref, such as a shallow root.
+    if output.status.success() && !stderr.contains("warning: rejected ") {
         return FetchOutcome::Ok;
     }
-    FetchOutcome::Failed(String::from_utf8_lossy(&output.stderr).trim().to_string())
+    FetchOutcome::Failed(stderr.trim().to_string())
 }
 
 /// Whether git refused a ref update because the ref moved after the fetch read

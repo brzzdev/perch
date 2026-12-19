@@ -792,26 +792,20 @@ fn last_config_entry<'a>(entries: &'a [String], keys: &[&str]) -> Option<&'a str
 /// where the remote has no URL there.
 #[must_use]
 pub fn remote_url(dir: Option<&Path>, remote: &str) -> Option<String> {
-    let output = git_cmd(dir)
-        .args(["remote", "get-url", remote])
-        .output()
-        .ok()?;
-    let url = String::from_utf8(checked_stdout("remote", output).ok()?).ok()?;
-    url.strip_suffix('\n').map(str::to_owned)
+    let url = run_in(dir, &["remote", "get-url", remote]).ok()?;
+    Some(url.strip_suffix('\n').unwrap_or(&url).to_string())
 }
 
-/// [`remote_url`] with a path resolved, relative ones against `root`, so two spellings of one
-/// repository compare equal.
+/// [`remote_url`] with a path joined to `root` and resolved where it exists, so only one
+/// repository's spellings compare equal. `None` where the URL may have been decoded lossily.
 fn fetch_url(dir: Option<&Path>, root: &Path, remote: &str) -> Option<String> {
-    let url = remote_url(dir, remote)?;
+    let url = remote_url(dir, remote).filter(|url| !url.contains(char::REPLACEMENT_CHARACTER))?;
     if !Path::new(&url).is_absolute() && names_one_repository(&url) {
         return Some(url);
     }
-    root.join(url)
-        .canonicalize()
-        .ok()?
-        .to_str()
-        .map(String::from)
+    let joined = root.join(url);
+    let resolved = joined.canonicalize().unwrap_or(joined);
+    resolved.to_str().map(String::from)
 }
 
 /// The `scheme://` URLs git fetches itself, or through the helpers it ships.
@@ -1200,8 +1194,8 @@ pub(crate) struct Prune {
     common: PathBuf,
     config: Vec<String>,
     pub fetch: FetchOutcome,
-    /// The main worktree's config, where prune runs from a linked worktree.
-    main_config: Option<Vec<String>>,
+    /// The main worktree, where prune runs from a linked one.
+    main: Option<PathBuf>,
     /// The shell's directory and perch's own, which no removal may contain.
     protected: [PathBuf; 2],
     /// Each candidate's registration, keyed by its listed path.
@@ -1220,15 +1214,15 @@ impl Prune {
         let config = config_entries(None);
         let fetch = prune_fetch(&remote, &config);
         let worktrees = worktree_list()?;
-        let main_config = worktrees
+        let main = worktrees
             .first()
             .filter(|main| main.path != root)
-            .map(|main| config_entries(Some(&main.path)));
+            .map(|main| main.path.clone());
         Ok(Self {
             common: common_dir()?.canonicalize()?,
             config,
             fetch,
-            main_config,
+            main,
             protected: [shell, cwd],
             registrations: HashMap::new(),
             url: fetch_url(None, &root, &remote),
@@ -1257,10 +1251,16 @@ impl Prune {
                     .filter(relevant)
                     .eq(self.config.iter().filter(relevant))
         };
+        let same_url =
+            |dir: &Path, root: &Path| fetch_url(Some(dir), root, &self.remote) == self.url;
         !self.config.is_empty()
+            && self.url.is_some()
             && alike(&config_entries(Some(admin)))
-            && self.main_config.as_ref().is_none_or(alike)
-            && self.url == fetch_url(Some(admin), &wt.path, &self.remote)
+            && same_url(admin, &wt.path)
+            && self
+                .main
+                .as_deref()
+                .is_none_or(|main| alike(&config_entries(Some(main))) && same_url(main, main))
     }
 
     pub(crate) fn sweep(&self) -> AppResult<Sweep> {

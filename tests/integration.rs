@@ -3204,10 +3204,11 @@ fn wt_prune_keeps_a_missing_branch_published_only_in_the_main_config() {
 #[test]
 fn wt_prune_keeps_a_topic_whose_own_worktree_config_keeps_it_or_fetches_from_elsewhere() {
     let (bare, parent, work) = setup_with_parent();
+    // Git finds both repositories through its `.git` suffix fallback, so neither URL is a path.
     let remote = parent.path().join("remote");
     let fork = parent.path().join("remote ");
-    std::os::unix::fs::symlink(bare.path(), &remote).unwrap();
-    git(&work, &["init", "--bare", fork.to_str().unwrap()]);
+    std::os::unix::fs::symlink(bare.path(), parent.path().join("remote.git")).unwrap();
+    git(&work, &["init", "--bare", "../remote .git"]);
     let kept = add_worktree(&work, &parent, "kept");
     let topic = add_worktree(&work, &parent, "topic");
     git(&work, &["config", "extensions.worktreeConfig", "true"]);

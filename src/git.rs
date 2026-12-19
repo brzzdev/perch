@@ -382,11 +382,21 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
         return FetchOutcome::Failed("prune requires a single remote".into());
     }
     let key = format!("remote.{remote}.fetch");
-    // Naming only the remote-tracking refspecs keeps Git from writing any other ref.
-    let refspecs: Vec<&str> = config
+    let configured: Vec<&str> = config
         .iter()
         .filter(|entry| config_key(entry) == key)
         .filter_map(|entry| config_value(entry))
+        .collect();
+    // A refspec decoded lossily would fetch, and prune, the wrong refs.
+    if configured
+        .iter()
+        .any(|spec| spec.contains(char::REPLACEMENT_CHARACTER))
+    {
+        return FetchOutcome::Failed(format!("{key} is not valid UTF-8"));
+    }
+    // Naming only the remote-tracking refspecs keeps Git from writing any other ref.
+    let refspecs: Vec<&str> = configured
+        .into_iter()
         .filter(|spec| {
             spec.starts_with('^')
                 || spec
@@ -419,7 +429,7 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
     ]);
     command
         .args(fetch_args(remote))
-        .args(["--no-tags", "--refmap="])
+        .args(["--no-tags", "--refmap=", "--"])
         .args(refspecs);
     fetch_with(command)
 }
@@ -1195,7 +1205,8 @@ impl Prune {
         (!spared).then_some(admin)
     }
 
-    /// Whether the worktree at `path` is listed as assessed and still qualifies with the same registration.
+    /// Whether the worktree at `path` is still listed as assessed and still qualifies with the
+    /// same registration.
     pub(crate) fn still_removable(&self, path: &Path) -> AppResult<bool> {
         let (Some(assessed), Some(admin)) = (
             self.worktrees.iter().find(|wt| wt.path == path),
@@ -1251,8 +1262,7 @@ fn sweep(remote: &str, fetch: Option<&FetchOutcome>) -> AppResult<Sweep> {
     let refs_output = read_branch_refs()?;
     let config_output = read_upstream_config()?;
     let mut refs = branch_refs(&refs_output);
-    // Prune fetches only into refs/remotes, never through a symbolic ref, so only a missing plain
-    // ref there proves an upstream gone.
+    // Only refs prune's fetch maintains, plain ones under refs/remotes/, prove an upstream gone.
     for branch in refs.values_mut() {
         if branch.gone()
             && (!branch.upstream_ref.starts_with("refs/remotes/")

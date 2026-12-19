@@ -2941,6 +2941,11 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
     let (_bare, parent, work) = setup_with_parent();
     let clean = add_worktree_detached(&work, parent.path(), "clean");
     let dirty = add_worktree(&work, &parent, "dirty");
+    let filtered = add_worktree(&work, &parent, "filtered");
+    git(&work, &["config", "filter.broken.clean", "false"]);
+    git(&work, &["config", "filter.broken.required", "true"]);
+    fs::write(filtered.join(".gitattributes"), "file.txt filter=broken\n").unwrap();
+    fs::write(filtered.join("file.txt"), "edits\n").unwrap();
     let hidden = add_worktree(&work, &parent, "hidden");
     git(&hidden, &["update-index", "--assume-unchanged", "file.txt"]);
     fs::write(hidden.join("file.txt"), "mine").unwrap();
@@ -2969,12 +2974,16 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
             .any(|line| line.contains("Would remove") && line.contains("clean")),
         "{text}"
     );
-    assert!(
-        text.lines().any(|line| line.contains("Would keep")
-            && line.contains("dirty")
-            && line.contains('●')),
-        "{text}"
-    );
+    let assert_kept = |text: &str, action: &str| {
+        for name in ["dirty", "filtered", "hidden"] {
+            assert!(
+                text.lines()
+                    .any(|line| line.contains(action) && line.contains(name) && line.contains('●')),
+                "{text}"
+            );
+        }
+    };
+    assert_kept(&text, "Would keep");
     assert_eq!(before, list());
 
     let output = perch_args(&work, &["wt", "prune"]);
@@ -2983,10 +2992,10 @@ fn wt_prune_previews_and_skips_dirty_worktrees_unless_forced_and_always_spares_k
         output.status.success() && !clean.exists() && dirty.exists(),
         "{text}"
     );
-    assert!(
-        text.lines()
-            .any(|line| line.contains("dirty") && line.contains('●')),
-        "{text}"
+    assert_kept(&text, "Kept");
+    assert_eq!(
+        fs::read_to_string(filtered.join("file.txt")).unwrap(),
+        "edits\n"
     );
     assert_eq!(fs::read_to_string(hidden.join("file.txt")).unwrap(), "mine");
     let outer = add_worktree_detached(&work, parent.path(), "outer");

@@ -1337,7 +1337,15 @@ fn assess_branches(request: BranchRequest) -> AppResult<Assessment> {
 }
 
 fn assess_worktrees(request: WorktreeRequest) -> AppResult<Assessment> {
-    build_worktree_assessment(request, git::worktree_dirty, has_initialized_submodules)
+    let prune = request.prune.is_some();
+    build_worktree_assessment(
+        request,
+        |path| {
+            git::worktree_dirtiness(path).unwrap_or(prune)
+                || (prune && git::index_hides_files(path))
+        },
+        |path| git::worktree_has_initialized_submodules(path).unwrap_or(prune),
+    )
 }
 
 /// Every name `wt rm` accepts for one worktree: its branch, and the final
@@ -1440,8 +1448,7 @@ fn build_worktree_assessment(
         {
             risk = Risk::missing(admin);
         } else if !worktree.prunable && reachable(index) {
-            risk.dirty = worktree_dirty(&worktree.path)
-                || (request.prune.is_some() && git::index_hides_files(&worktree.path));
+            risk.dirty = worktree_dirty(&worktree.path);
             risk.submodules = worktree_submodules(&worktree.path);
         }
         risk.unmerged = unmerged;

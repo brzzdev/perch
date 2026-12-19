@@ -370,7 +370,10 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
         .filter(|entry| config_key(entry) == key)
         .filter_map(|entry| config_value(entry))
     {
-        let dest = spec.split_once(':').map_or("", |(_, dest)| dest);
+        let (source, dest) = spec
+            .trim_start_matches('+')
+            .split_once(':')
+            .unwrap_or((spec, ""));
         if spec.starts_with('^')
             || dest.starts_with("refs/remotes/")
             || dest.starts_with("remotes/")
@@ -378,19 +381,16 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
             refspecs.push(spec);
             continue;
         }
-        if dest.is_empty() || dest.starts_with("tags/") {
+        // Tags and notes are never a branch's upstream, and a bare source writes no ref.
+        if dest.is_empty()
+            || ["refs/notes/", "refs/tags/", "tags/"]
+                .iter()
+                .any(|prefix| source.starts_with(prefix))
+        {
             continue;
         }
-        let prefix = dest
-            .split_once('*')
-            .map_or(dest, |(prefix, _)| prefix)
-            .to_ascii_lowercase();
-        if !dest.starts_with("refs/")
-            || prefix.starts_with("refs/heads/")
-            || "refs/heads/".starts_with(&prefix)
-        {
-            return FetchOutcome::Failed(format!("{key} could update local branches"));
-        }
+        // Skipping such a mapping would leave its branches looking gone.
+        return FetchOutcome::Failed(format!("{key} maps branches outside remote-tracking refs"));
     }
     if refspecs.iter().all(|spec| spec.starts_with('^')) {
         return FetchOutcome::Failed(format!("{key} maps nothing to remote-tracking refs"));
@@ -407,7 +407,7 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
     ]);
     command
         .args(fetch_args(remote))
-        .arg("--no-tags")
+        .args(["--no-tags", "--refmap="])
         .args(refspecs);
     fetch_with(command)
 }
@@ -1138,12 +1138,12 @@ pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
 
 /// One `wt prune` run: a single fetch, then every worktree judged by the refs it left.
 pub(crate) struct Prune {
-    /// Each candidate's registration, keyed by its listed path.
-    pub registrations: HashMap<PathBuf, PathBuf>,
     common: PathBuf,
     pub fetch: FetchOutcome,
     /// The shell's directory and perch's own, which no removal may contain.
     protected: [PathBuf; 2],
+    /// Each candidate's registration, keyed by its listed path.
+    pub registrations: HashMap<PathBuf, PathBuf>,
     pub remote: String,
     pub worktrees: Vec<Worktree>,
 }
@@ -1153,10 +1153,10 @@ impl Prune {
         let remote = current_remote(None, current_branch(None)?.as_deref());
         let fetch = prune_fetch(&remote);
         Ok(Self {
-            registrations: HashMap::new(),
             common: common_dir()?.canonicalize()?,
             fetch,
             protected: [shell, cwd],
+            registrations: HashMap::new(),
             remote,
             worktrees: worktree_list()?,
         })

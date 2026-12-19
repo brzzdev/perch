@@ -2786,6 +2786,13 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
     let subdir = work.join("subdir");
     fs::create_dir(&subdir).unwrap();
     git(&work, &["config", "fetch.pruneTags", "true"]);
+    for refspec in [
+        "+refs/tags/*:refs/remotes/origin/tags/*",
+        "+refs/tags/*:refs/tags/*",
+    ] {
+        git(&work, &["config", "--add", "remote.origin.fetch", refspec]);
+    }
+    git(&work, &["push", "origin", "main:refs/tags/remote-only"]);
     let local_refs = || {
         let refs = stdout_str(&git(&work, &["show-ref"]));
         refs.lines()

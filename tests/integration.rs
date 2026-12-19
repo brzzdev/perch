@@ -2,6 +2,7 @@ use std::assert_matches;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
@@ -3254,6 +3255,27 @@ fn wt_prune_never_fetches_into_local_branches() {
         &work,
         &["symbolic-ref", "--delete", "refs/remotes/origin/alias"],
     );
+    let lossy_refspec = |action: &[&str]| {
+        let status = git_command()
+            .current_dir(&work)
+            .arg("config")
+            .args(action)
+            .arg("remote.origin.fetch")
+            .arg(OsStr::from_bytes(
+                b"+refs/heads/team-\xff/*:refs/remotes/origin/*",
+            ))
+            .status()
+            .unwrap();
+        assert!(status.success());
+    };
+    lossy_refspec(&["--add"]);
+    let output = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&output);
+    assert!(
+        text.contains("not valid UTF-8") && !text.contains("Would remove topic"),
+        "{text}"
+    );
+    lossy_refspec(&["--fixed-value", "--unset"]);
     for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"]] {
         let output = perch_args(&work, args);
         assert!(

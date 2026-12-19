@@ -1262,10 +1262,12 @@ fn sweep(remote: &str, fetch: Option<&FetchOutcome>) -> AppResult<Sweep> {
     let refs_output = read_branch_refs()?;
     let config_output = read_upstream_config()?;
     let mut refs = branch_refs(&refs_output);
-    // Only refs prune's fetch maintains, plain ones under refs/remotes/, prove an upstream gone.
+    // Only a missing plain ref under refs/remotes/, named without lossy decoding, proves an
+    // upstream gone.
     for branch in refs.values_mut() {
         if branch.gone()
             && (!branch.upstream_ref.starts_with("refs/remotes/")
+                || branch.upstream_ref.contains(char::REPLACEMENT_CHARACTER)
                 || !ref_absent(branch.upstream_ref))
         {
             branch.track = "";

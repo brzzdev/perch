@@ -136,7 +136,7 @@ impl BranchRequest {
 }
 
 pub(crate) struct WorktreeRequest {
-    /// A prune's registrations by listed path, which carry a missing checkout's risk.
+    /// A prune's registration for each listed path.
     prune: Option<HashMap<PathBuf, PathBuf>>,
     worktrees: Vec<git::Worktree>,
     /// The directory perch runs in, which `.` names.

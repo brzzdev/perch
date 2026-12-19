@@ -348,6 +348,16 @@ fn ref_present(refname: &str) -> AppResult<bool> {
     }
 }
 
+/// False only when Git confirms `name` is not a symbolic ref.
+fn may_be_symbolic(name: &str) -> bool {
+    let status = git_cmd(None)
+        .args(["symbolic-ref", "--quiet", name])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    !matches!(status, Ok(status) if status.code() == Some(1))
+}
+
 fn prune_fetch(remote: &str) -> FetchOutcome {
     let config = config_entries(None);
     // A pruning fetch can delete local branches before we check perch.keep.
@@ -378,17 +388,15 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
     if refspecs.iter().all(|spec| spec.starts_with('^')) {
         return FetchOutcome::Failed(format!("{key} maps nothing to remote-tracking refs"));
     }
-    // Git writes through a symbolic ref, so one leading outside would move that ref.
-    match run(&["for-each-ref", "--format=%(symref)", "refs/remotes/"]) {
-        Ok(targets)
-            if targets
-                .lines()
-                .all(|target| target.is_empty() || target.starts_with("refs/remotes/")) => {}
-        _ => {
-            return FetchOutcome::Failed(
-                "a remote-tracking ref points outside refs/remotes".into(),
-            );
-        }
+    // Git skips a pattern's symbolic destinations but writes through a named one.
+    if let Some(dest) = refspecs
+        .iter()
+        .filter(|spec| !spec.contains('*'))
+        .filter_map(|spec| spec.split_once(':'))
+        .map(|(_, dest)| dest)
+        .find(|dest| may_be_symbolic(dest))
+    {
+        return FetchOutcome::Failed(format!("{dest} is a symbolic ref"));
     }
     let mut command = git_cmd(None);
     // Automatic maintenance can prune missing registrations before we inspect their indexes.
@@ -933,9 +941,9 @@ struct BranchRef<'a> {
     /// (`refs/heads/main`), empty when untracked. Git resolves this itself, so
     /// it holds for remote names that contain a `/`.
     upstream_branch: &'a str,
-    upstream_remote: &'a str,
     /// The local ref the upstream is fetched into (`refs/remotes/origin/main`).
     upstream_ref: &'a str,
+    upstream_remote: &'a str,
     /// Git's `upstream:track` summary: `ahead 2, behind 1`, `gone`, or empty.
     track: &'a str,
 }
@@ -994,13 +1002,14 @@ fn branch_refs(refs_output: &str) -> HashMap<&str, BranchRef<'_>> {
             let tip = parts.next()?;
             let upstream_branch = parts.next()?;
             let track = parts.next().unwrap_or("");
+            let upstream_remote = parts.next().unwrap_or("");
             Some((
                 name,
                 BranchRef {
                     tip,
                     upstream_branch,
-                    upstream_remote: parts.next().unwrap_or(""),
                     upstream_ref: parts.next().unwrap_or(""),
+                    upstream_remote,
                     track,
                 },
             ))
@@ -1232,7 +1241,16 @@ fn sweep(remote: &str, fetch: Option<&FetchOutcome>) -> AppResult<Sweep> {
 
     let refs_output = read_branch_refs()?;
     let config_output = read_upstream_config()?;
-    let refs = branch_refs(&refs_output);
+    let mut refs = branch_refs(&refs_output);
+    // Fetching refreshes only refs under refs/remotes, never through a symbolic ref.
+    for branch in refs.values_mut() {
+        if branch.gone()
+            && (!branch.upstream_ref.starts_with("refs/remotes/")
+                || may_be_symbolic(branch.upstream_ref))
+        {
+            branch.track = "";
+        }
+    }
     let unfetched: HashSet<&str> = unfetched_upstreams(&refs, &config_output)
         .into_keys()
         .collect();
@@ -1263,10 +1281,8 @@ fn sweep(remote: &str, fetch: Option<&FetchOutcome>) -> AppResult<Sweep> {
         let refspecs = config_values(&format!("remote.{remote}.fetch"));
         protected.extend(unfetched.into_iter().map(str::to_owned));
         for (name, branch) in refs {
-            // wt prune fetches only into refs/remotes, so only those refs can prove an upstream gone.
             let published = if branch.gone() {
-                !branch.upstream_ref.starts_with("refs/remotes/")
-                    || branch.upstream_remote != remote
+                branch.upstream_remote != remote
                     || !matches!(fetch, FetchOutcome::Ok)
                     || refspecs
                         .iter()

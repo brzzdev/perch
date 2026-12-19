@@ -3187,9 +3187,20 @@ fn wt_prune_never_fetches_into_local_branches() {
         &work,
         &["config", "branch.archived.merge", "refs/tags/archived"],
     );
+    let linked = add_worktree(&work, &parent, "linked");
+    git(&linked, &["push", "-u", "origin", "linked"]);
+    git(
+        &work,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/linked",
+            "refs/remotes/origin/missing",
+        ],
+    );
     git(&work, &["branch", "release/kept"]);
     git(&work, &["config", "perch.keep", "release/kept"]);
     for spec in [
+        "+refs/heads/alias:refs/remotes/origin/alias",
         "+refs/heads/release/*:refs/Heads/release/*",
         "+refs/tags/*:refs/tags/*",
     ] {
@@ -3226,15 +3237,16 @@ fn wt_prune_never_fetches_into_local_branches() {
             stderr_str(&output)
         );
     }
-    assert!(!topic.exists() && archived.exists());
+    assert!(!topic.exists() && archived.exists() && linked.exists());
     add_bare_remote(parent.path(), &work, "fork");
     git(&work, &["config", "remotes.both", "origin fork"]);
     git(&work, &["config", "branch.main.remote", "both"]);
     let output = perch_args(&work, &["wt", "prune"]);
+    let text = stderr_str(&output);
     assert!(
-        output.status.success() && local_branch_exists(&work, "release/kept"),
-        "{}",
-        stderr_str(&output)
+        text.contains("prune requires a single remote")
+            && local_branch_exists(&work, "release/kept"),
+        "{text}"
     );
 }
 

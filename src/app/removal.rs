@@ -575,12 +575,14 @@ struct PlannedLocal {
 
 impl PlannedLocal {
     fn still_prunable(&self, prune: &git::Prune, path: &Path) -> AppResult<bool> {
-        let hides_edits = matches!(
+        if !prune.still_removable(path)? {
+            return Ok(false);
+        }
+        let dirt_shown = !matches!(
             self.license.worktree,
             WorktreeLicense::Shown { dirty: false, .. }
-        ) && path.is_dir()
-            && git::index_hides_files(path);
-        Ok(!hides_edits && prune.still_removable(path)?)
+        );
+        Ok(dirt_shown || !path.is_dir() || !git::index_hides_files(path))
     }
 }
 

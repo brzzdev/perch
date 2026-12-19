@@ -3084,6 +3084,8 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     let safe = add_worktree(&work, &parent, "safe");
     let changed = add_worktree(&work, &parent, "changed");
     let hidden = add_worktree(&work, &parent, "hidden");
+    let kept_late = add_worktree(&work, &parent, "kept-late");
+    git(&work, &["config", "extensions.worktreeConfig", "true"]);
     let missing = add_worktree(&work, &parent, "missing");
     fs::remove_dir_all(&missing).unwrap();
     let moved = add_worktree_detached(&work, parent.path(), "moved");
@@ -3118,6 +3120,10 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
     git(&hidden, &["update-index", "--assume-unchanged", "file.txt"]);
     fs::write(hidden.join("file.txt"), "after the prompt").unwrap();
     fs::write(feature.join("new"), "after the prompt").unwrap();
+    git(
+        &kept_late,
+        &["config", "--worktree", "perch.keep", "kept-late"],
+    );
     let staging = parent.path().join("staging");
     fs::create_dir(&staging).unwrap();
     fs::write(staging.join("file.txt"), "staged after the prompt").unwrap();
@@ -3156,6 +3162,7 @@ fn wt_prune_only_forces_the_risks_ticked_in_the_picker() {
         admin.exists() && local_branch_exists(&work, "missing"),
         "{text}"
     );
+    assert!(kept_late.exists(), "{text}");
 }
 
 #[test]
@@ -3229,46 +3236,59 @@ fn wt_prune_keeps_a_topic_whose_own_worktree_config_keeps_it_or_fetches_from_els
     std::os::unix::fs::symlink(bare.path(), parent.path().join("remote.git")).unwrap();
     git(&work, &["init", "--bare", "../remote .git"]);
     let caller = add_worktree(&work, &parent, "caller");
+    let gone = add_worktree(&work, &parent, "gone");
     let held = add_worktree(&work, &parent, "held");
     let kept = add_worktree(&work, &parent, "kept");
+    let late = add_worktree(&work, &parent, "late");
     let topic = add_worktree(&work, &parent, "topic");
     git(&work, &["config", "extensions.worktreeConfig", "true"]);
     git(&work, &["config", "--unset", "remote.origin.url"]);
-    for (checkout, url) in [
-        (&work, &remote),
-        (&caller, &remote),
-        (&held, &remote),
-        (&kept, &remote),
-        (&topic, &fork),
-    ] {
+    let set_url = |checkout: &Path, url: &Path| {
+        let url = url.to_str().unwrap();
         git(
             checkout,
-            &[
-                "config",
-                "--worktree",
-                "remote.origin.url",
-                url.to_str().unwrap(),
-            ],
+            &["config", "--worktree", "remote.origin.url", url],
         );
+    };
+    for checkout in [&work, &caller, &gone, &held, &kept, &late] {
+        set_url(checkout, &remote);
     }
+    set_url(&topic, &fork);
     git(&topic, &["push", "-u", "origin", "topic"]);
-    for branch in ["held", "kept"] {
+    for branch in ["gone", "held", "kept", "late"] {
         git(&work, &["push", "-u", "origin", branch]);
         git(&work, &["push", "origin", "--delete", branch]);
     }
     git(&kept, &["config", "--worktree", "perch.keep", "kept"]);
     git(&work, &["config", "--worktree", "perch.keep", "held"]);
 
+    git(&late, &["config", "--worktree", "perch.keep", "late"]);
+
     let preview = perch_args(&caller, &["wt", "prune", "--dry-run"]);
     let output = perch_args(&caller, &["wt", "prune", "--force"]);
     assert!(
         output.status.success()
+            && !gone.exists()
             && [(&held, "held"), (&kept, "kept"), (&topic, "topic")]
                 .iter()
                 .all(|(path, branch)| path.exists() && local_branch_exists(&work, branch)),
         "{}",
         stderr_str(&output)
     );
+    let removals = stderr_str(&preview);
+    let removals: Vec<_> = removals
+        .lines()
+        .filter(|line| line.starts_with("Would remove"))
+        .collect();
+    assert!(
+        preview.status.success() && removals.len() == 1 && removals[0].contains("gone"),
+        "{}",
+        stderr_str(&preview)
+    );
+
+    git(&late, &["config", "--worktree", "--unset", "perch.keep"]);
+    set_url(&work, &fork);
+    let preview = perch_args(&caller, &["wt", "prune", "--dry-run"]);
     assert!(
         preview.status.success() && !stderr_str(&preview).contains("Would remove"),
         "{}",

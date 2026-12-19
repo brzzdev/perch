@@ -582,7 +582,7 @@ fn recursion_switched_off(entries: &[String], keys: &[&str]) -> bool {
 /// another fetch has moved them, a fetch here recurses into nothing.
 #[must_use]
 pub fn fetch_missing_submodule_commits(dir: Option<&Path>, rev: &str) -> FetchOutcome {
-    let declared = listed_config(dir, &["--blob", &format!("{rev}:.gitmodules")]);
+    let declared = listed_config(git_cmd(dir), &["--blob", &format!("{rev}:.gitmodules")]);
     // `.gitmodules` comes from the remote, so a name or path that could reach
     // outside the repository is dropped, as git drops it.
     let submodules: Vec<(&str, &str)> = declared
@@ -662,7 +662,7 @@ fn recursion_switched_off_in_checkout(
     } else {
         ["--blob", ":.gitmodules"]
     };
-    let gitmodules = listed_config(dir, &source);
+    let gitmodules = listed_config(git_cmd(dir), &source);
     recursion_switched_off(&gitmodules, &[FETCH_RECURSION_KEY])
 }
 
@@ -792,23 +792,40 @@ fn last_config_entry<'a>(entries: &'a [String], keys: &[&str]) -> Option<&'a str
 /// where the remote has no URL there.
 #[must_use]
 pub fn remote_url(dir: Option<&Path>, remote: &str) -> Option<String> {
-    let url = run_in(dir, &["remote", "get-url", remote]).ok()?;
+    remote_url_from(git_cmd(dir), remote)
+}
+
+fn remote_url_from(mut git: Command, remote: &str) -> Option<String> {
+    let output = git.args(["remote", "get-url", remote]).output().ok()?;
+    let url = output_text("remote", output).ok()?;
     Some(url.strip_suffix('\n').unwrap_or(&url).to_string())
 }
 
-/// [`remote_url`] with a path joined to `root`, `None` where it may have been decoded lossily.
-fn fetch_url(dir: Option<&Path>, root: &Path, remote: &str) -> Option<String> {
-    let url = remote_url(dir, remote).filter(|url| !url.contains(char::REPLACEMENT_CHARACTER))?;
-    if !Path::new(&url).is_absolute() && names_one_repository(&url) {
+/// `git` on the repository at `git_dir` without discovery, which `safe.bareRepository` can refuse.
+fn git_at(git_dir: &Path) -> Command {
+    let mut git = git_cmd(None);
+    git.arg("--git-dir").arg(git_dir);
+    git
+}
+
+/// `url` with a path joined to `root`, `None` where it may have been decoded lossily.
+fn resolved_url(url: Option<String>, root: &Path) -> Option<String> {
+    let url = url.filter(|url| !url.contains(char::REPLACEMENT_CHARACTER))?;
+    let path = Path::new(&url).is_absolute()
+        || !(names_one_repository(&url) || url.contains("::") || url.contains("://"));
+    if !path {
         return Some(url);
     }
-    let joined = root.join(url);
+    let joined = root.join(&url);
+    let joined = joined.to_str()?;
     // Git adds suffixes like `.git` to the last component as written, so only its parent resolves.
-    let resolved = match (joined.parent().map(Path::canonicalize), joined.file_name()) {
-        (Some(Ok(parent)), Some(name)) => parent.join(name),
-        _ => joined,
+    let Some((parent, name)) = joined.rsplit_once('/') else {
+        return Some(joined.to_string());
     };
-    resolved.to_str().map(String::from)
+    match Path::new(parent).canonicalize() {
+        Ok(parent) => Some(format!("{}/{name}", parent.to_str()?)),
+        Err(_) => Some(joined.to_string()),
+    }
 }
 
 /// The `scheme://` URLs git fetches itself, or through the helpers it ships.
@@ -857,13 +874,13 @@ pub(crate) fn names_one_repository(url: &str) -> bool {
 /// longer say what the config does.
 #[must_use]
 pub fn config_entries(dir: Option<&Path>) -> Vec<String> {
-    listed_config(dir, &[])
+    listed_config(git_cmd(dir), &[])
 }
 
 /// [`config_entries`] from `source`, such as a `--blob`, rather than from the
 /// config in force. Empty where git cannot read it.
-fn listed_config(dir: Option<&Path>, source: &[&str]) -> Vec<String> {
-    let Some(output) = git_cmd(dir)
+fn listed_config(mut git: Command, source: &[&str]) -> Vec<String> {
+    let Some(output) = git
         .arg("config")
         .args(source)
         .args(["--null", "--list"])
@@ -1197,8 +1214,8 @@ pub(crate) struct Prune {
     common: PathBuf,
     config: Vec<String>,
     pub fetch: FetchOutcome,
-    /// The main worktree, where prune runs from a linked one.
-    main: Option<PathBuf>,
+    /// The main worktree's git dir and path, where prune runs from a linked one.
+    main: Option<(PathBuf, PathBuf)>,
     /// The shell's directory and perch's own, which no removal may contain.
     protected: [PathBuf; 2],
     /// Each candidate's registration, keyed by its listed path.
@@ -1215,15 +1232,16 @@ impl Prune {
             .or_else(|_| run(&["rev-parse", "--absolute-git-dir"]))?;
         let root = PathBuf::from(root.strip_suffix('\n').unwrap_or(&root));
         let config = config_entries(None);
-        let url = fetch_url(None, &root, &remote);
+        let url = resolved_url(remote_url(None, &remote), &root);
         let fetch = prune_fetch(&remote, &config);
         let worktrees = worktree_list()?;
+        let common = common_dir()?.canonicalize()?;
         let main = worktrees
             .first()
             .filter(|main| main.path != root)
-            .map(|main| main.path.clone());
+            .map(|main| (common.clone(), main.path.clone()));
         Ok(Self {
-            common: common_dir()?.canonicalize()?,
+            common,
             config,
             fetch,
             main,
@@ -1235,8 +1253,7 @@ impl Prune {
         })
     }
 
-    /// Whether `wt`'s config, and the main worktree's, keep and track its branch as prune's does,
-    /// since the tracking refs they share only describe the server prune fetched.
+    /// Whether `wt`'s config, and the main worktree's, keep its branch and fetch it as prune's does.
     pub(crate) fn shares_config(&self, wt: &Worktree, admin: &Path) -> bool {
         let Some(branch) = wt.branch.as_deref() else {
             return true;
@@ -1257,16 +1274,17 @@ impl Prune {
                     .filter(relevant)
                     .eq(self.config.iter().filter(relevant))
         };
-        let same_url =
-            |dir: &Path, root: &Path| fetch_url(Some(dir), root, &self.remote) == self.url;
+        let same = |git_dir: &Path, root: &Path| {
+            alike(&listed_config(git_at(git_dir), &[]))
+                && resolved_url(remote_url_from(git_at(git_dir), &self.remote), root) == self.url
+        };
         !self.config.is_empty()
             && self.url.is_some()
-            && alike(&config_entries(Some(admin)))
-            && same_url(admin, &wt.path)
+            && same(admin, &wt.path)
             && self
                 .main
-                .as_deref()
-                .is_none_or(|main| alike(&config_entries(Some(main))) && same_url(main, main))
+                .as_ref()
+                .is_none_or(|(git_dir, path)| same(git_dir, path))
     }
 
     pub(crate) fn sweep(&self) -> AppResult<Sweep> {

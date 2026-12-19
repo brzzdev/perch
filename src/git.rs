@@ -542,9 +542,11 @@ fn prune_fetch(
     // Automatic maintenance can prune missing registrations before we inspect their indexes.
     command.args([
         "-c",
-        "maintenance.auto=false",
-        "-c",
         "fetch.recurseSubmodules=false",
+        "-c",
+        "gc.auto=0",
+        "-c",
+        "maintenance.auto=false",
     ]);
     if let Some(dir) = preview {
         command
@@ -897,9 +899,12 @@ fn last_config_entry<'a>(entries: &'a [String], keys: &[&str]) -> Option<&'a str
 /// where the remote has no URL there.
 #[must_use]
 pub fn remote_url(dir: Option<&Path>, remote: &str) -> Option<String> {
-    run_in(dir, &["remote", "get-url", remote])
-        .ok()
-        .map(|url| url.trim().to_string())
+    let output = git_cmd(dir)
+        .args(["remote", "get-url", remote])
+        .output()
+        .ok()?;
+    let url = String::from_utf8(checked_stdout("remote", output).ok()?).ok()?;
+    url.strip_suffix('\n').map(str::to_owned)
 }
 
 /// The `scheme://` URLs git fetches itself, or through the helpers it ships.
@@ -3059,12 +3064,12 @@ pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
         return cmd;
     };
     cmd.arg("-C").arg(dir);
-    if PREVIEW_DIR
+    let preview = PREVIEW_DIR
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .is_some_and(|preview| preview.path() == dir)
-    {
+        .is_some_and(|preview| preview.path() == dir);
+    if preview {
         // The preview already has the includes resolved for the original checkout.
         cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1");
@@ -3083,6 +3088,9 @@ pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
         return cmd;
     }
     for name in REPOSITORY_VARIABLES {
+        if preview && matches!(name, "GIT_NO_REPLACE_OBJECTS" | "GIT_REPLACE_REF_BASE") {
+            continue;
+        }
         cmd.env_remove(name);
     }
     cmd

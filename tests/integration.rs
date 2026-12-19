@@ -3151,14 +3151,14 @@ fn wt_prune_keeps_a_missing_branch_published_only_in_the_main_config() {
 #[test]
 fn wt_prune_keeps_a_topic_when_origin_is_a_different_server_in_its_worktree() {
     let (bare, parent, work) = setup_with_parent();
-    add_bare_remote(parent.path(), &work, "fork");
+    let remote = parent.path().join("remote");
+    let fork = parent.path().join("remote ");
+    std::os::unix::fs::symlink(bare.path(), &remote).unwrap();
+    git(&work, &["init", "--bare", fork.to_str().unwrap()]);
     let path = add_worktree(&work, &parent, "topic");
     git(&work, &["config", "extensions.worktreeConfig", "true"]);
     git(&work, &["config", "--unset", "remote.origin.url"]);
-    for (checkout, url) in [
-        (&work, bare.path()),
-        (&path, &parent.path().join("fork.git")),
-    ] {
+    for (checkout, url) in [(&work, &remote), (&path, &fork)] {
         git(
             checkout,
             &[

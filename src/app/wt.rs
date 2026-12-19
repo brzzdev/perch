@@ -278,6 +278,9 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
             eprintln!("{WOULD_KEEP} {}", display_path(&wt.path));
         }
     }
+    if let Some(preview) = &preview {
+        preview.use_main_history(&main_of(&candidates)?.path, &common)?;
+    }
     let assessment = removal::assess(removal::Request::Worktrees(
         removal::WorktreeRequest::new(candidates, None, None, git::Forcing::Unforced)
             .for_prune(dir, missing),

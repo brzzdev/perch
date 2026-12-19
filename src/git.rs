@@ -349,7 +349,17 @@ fn ref_present(refname: &str) -> AppResult<bool> {
 }
 
 // SIGINT exits without unwinding, so the handler must also be able to drop the preview.
-static PREVIEW_DIR: Mutex<Option<tempfile::TempDir>> = Mutex::new(None);
+static PREVIEW_DIR: Mutex<Option<PreviewState>> = Mutex::new(None);
+
+struct PreviewState {
+    dir: tempfile::TempDir,
+    inherit_history: bool,
+}
+
+const HISTORY_FILES: [(&str, &str); 2] = [
+    ("GIT_GRAFT_FILE", "info/grafts"),
+    ("GIT_SHALLOW_FILE", "shallow"),
+];
 
 pub(crate) fn discard_preview() {
     *PREVIEW_DIR.lock().unwrap_or_else(PoisonError::into_inner) = None;
@@ -361,6 +371,45 @@ impl Preview {
     pub(crate) fn path(&self) -> &Path {
         &self.0
     }
+
+    // The sweep runs in the caller, but branch deletion judges history from main.
+    pub(crate) fn use_main_history(&self, main: &Path, common: &Path) -> AppResult<()> {
+        if INHERITED_REPOSITORY.get().is_none() || inherited_repository(main).is_some() {
+            return Ok(());
+        }
+        for (variable, name) in HISTORY_FILES {
+            if std::env::var_os(variable).is_none() {
+                continue;
+            }
+            let target = self.path().join(".git").join(name);
+            if target.try_exists()? {
+                std::fs::remove_file(&target)?;
+            }
+            copy_history_file(&common.join(name), &target)?;
+        }
+        if let Some(preview) = PREVIEW_DIR
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_mut()
+        {
+            preview.inherit_history = false;
+        }
+        Ok(())
+    }
+}
+
+fn copy_history_file(source: &Path, target: &Path) -> AppResult<()> {
+    match source.metadata() {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+        Ok(metadata) if !metadata.is_file() => return Ok(()),
+        Ok(_) => {}
+    }
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::copy(source, target)?;
+    Ok(())
 }
 
 impl Drop for Preview {
@@ -377,7 +426,10 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
         .permissions(std::fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let preview = Preview(temp.path().to_path_buf());
-    *PREVIEW_DIR.lock().unwrap_or_else(PoisonError::into_inner) = Some(temp);
+    *PREVIEW_DIR.lock().unwrap_or_else(PoisonError::into_inner) = Some(PreviewState {
+        dir: temp,
+        inherit_history: true,
+    });
     let dir = Some(preview.path());
     let format = run(&["rev-parse", "--show-object-format"])?;
     run_in(
@@ -415,24 +467,14 @@ pub(crate) fn preview_repository(main: &Path) -> AppResult<Preview> {
     }
     std::fs::write(git_dir.join("objects/info/alternates"), objects)?;
     let common = common_dir()?;
-    for (variable, name) in [
-        ("GIT_GRAFT_FILE", "info/grafts"),
-        ("GIT_SHALLOW_FILE", "shallow"),
-    ] {
+    for (variable, name) in HISTORY_FILES {
         let source = match std::env::var_os(variable) {
             None => common.join(name),
             Some(path) if path.is_empty() => continue,
             Some(path) if Path::new(&path).is_absolute() => PathBuf::from(path),
             Some(path) => repository_root()?.join(path),
         };
-        match source.metadata() {
-            Err(error) if error.kind() == ErrorKind::NotFound => continue,
-            Err(error) => return Err(error.into()),
-            Ok(metadata) if !metadata.is_file() => continue,
-            Ok(_) => {}
-        }
-        std::fs::create_dir_all(git_dir.join("info"))?;
-        std::fs::copy(source, git_dir.join(name))?;
+        copy_history_file(&source, &git_dir.join(name))?;
     }
     let refs = run(&[
         "for-each-ref",
@@ -3075,6 +3117,13 @@ pub fn record_inherited_repository() {
     let _ = INHERITED_REPOSITORY.set(InheritedRepository { overrides, roots });
 }
 
+fn inherited_repository(dir: &Path) -> Option<&'static InheritedRepository> {
+    INHERITED_REPOSITORY.get().filter(|inherited| {
+        dir.canonicalize()
+            .is_ok_and(|canonical| inherited.roots.contains(&canonical))
+    })
+}
+
 /// A `git` command rooted in `dir`, clearing inherited repository variables unless they lead there.
 /// `GIT_CONFIG` always goes: only `git config` reads it (ADR 0016).
 pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
@@ -3088,17 +3137,14 @@ pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .as_ref()
-        .is_some_and(|preview| preview.path() == dir);
-    if preview {
+        .filter(|preview| preview.dir.path() == dir)
+        .map(|preview| preview.inherit_history);
+    if preview.is_some() {
         // The preview already has the includes resolved for the original checkout.
         cmd.env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1");
     }
-    let inherited_here = INHERITED_REPOSITORY.get().filter(|inherited| {
-        dir.canonicalize()
-            .is_ok_and(|canonical| inherited.roots.contains(&canonical))
-    });
-    if let Some(inherited) = inherited_here {
+    if let Some(inherited) = inherited_repository(dir) {
         cmd.envs(
             inherited
                 .overrides
@@ -3108,7 +3154,9 @@ pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
         return cmd;
     }
     for name in REPOSITORY_VARIABLES {
-        if preview && matches!(name, "GIT_NO_REPLACE_OBJECTS" | "GIT_REPLACE_REF_BASE") {
+        if preview == Some(true)
+            && matches!(name, "GIT_NO_REPLACE_OBJECTS" | "GIT_REPLACE_REF_BASE")
+        {
             continue;
         }
         cmd.env_remove(name);

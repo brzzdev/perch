@@ -3380,6 +3380,27 @@ fn wt_prune_keeps_missing_worktrees_with_staged_files_submodule_repositories_or_
 }
 
 #[test]
+fn wt_prune_previews_missing_branches_with_the_main_checkouts_history() {
+    let (_bare, parent, work) = setup_with_parent();
+    fs::remove_dir_all(add_worktree(&work, &parent, "ancestor")).unwrap();
+    commit_in(&work, "next", "advance the anchor");
+    git(&work, &["push", "origin", "main"]);
+    let caller = add_worktree_detached(&work, parent.path(), "caller");
+    let shallow = parent.path().join("shallow");
+    fs::write(&shallow, git(&work, &["rev-parse", "HEAD"]).stdout).unwrap();
+    let preview = perch_command(&caller, &["wt", "prune", "--dry-run"])
+        .env("GIT_SHALLOW_FILE", &shallow)
+        .output()
+        .unwrap();
+    let text = stderr_str(&preview);
+    assert!(
+        preview.status.success() && text.contains("Would remove ancestor"),
+        "{text}"
+    );
+    assert!(local_branch_exists(&work, "ancestor"));
+}
+
+#[test]
 fn wt_rm_removes_worktree_and_deletes_branch() {
     let (_bare, parent, work) = setup_with_parent();
 

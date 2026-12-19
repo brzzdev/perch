@@ -165,9 +165,9 @@ impl WorktreeRequest {
         }
     }
 
-    pub(crate) fn for_prune(self, admins: HashMap<PathBuf, PathBuf>) -> Self {
+    pub(crate) fn for_prune(self, registrations: HashMap<PathBuf, PathBuf>) -> Self {
         Self {
-            prune: Some(admins),
+            prune: Some(registrations),
             ..self
         }
     }
@@ -836,6 +836,9 @@ impl Pending {
                 }
             };
             report.emit(self.main.as_deref(), reporter);
+            if let Some(error) = report.branch_error {
+                return Err(FinishFailure::new(error, outcome.handoff));
+            }
 
             let local_deleted = report.branch_removed();
             let selected_upstream = local
@@ -1382,7 +1385,7 @@ fn build_worktree_assessment(
             .prune
             .as_ref()
             .filter(|_| worktree.prunable)
-            .and_then(|admins| admins.get(&worktree.path))
+            .and_then(|registrations| registrations.get(&worktree.path))
         {
             risk = Risk::missing(admin);
         } else if !worktree.prunable && reachable(index) {
@@ -1583,6 +1586,7 @@ struct Report<'a> {
     target: Target<'a>,
     worktree: Option<git::WorktreeRemoveOutcome>,
     branch: Option<git::BranchDeleteOutcome>,
+    branch_error: Option<Error>,
 }
 
 impl Report<'_> {
@@ -1769,6 +1773,7 @@ fn remove<'a>(
         target,
         worktree: None,
         branch: None,
+        branch_error: None,
     };
 
     if let Some(path) = target.path() {
@@ -1803,16 +1808,21 @@ fn remove<'a>(
             BranchLicense::Proven(proof)
                 if steps.proof_ref_tip(&proof.against).as_ref() == Some(&proof.against_tip) =>
             {
-                match steps.delete_branch_at(branch, &proof.tip)? {
-                    Some(outcome) => Ok(outcome),
-                    None => steps.delete_branch(branch, Forcing::Unforced),
+                match steps.delete_branch_at(branch, &proof.tip) {
+                    Ok(Some(outcome)) => Ok(outcome),
+                    Ok(None) => steps.delete_branch(branch, Forcing::Unforced),
+                    Err(error) => Err(error),
                 }
             }
             BranchLicense::None | BranchLicense::Proven(_) => {
                 steps.delete_branch(branch, Forcing::Unforced)
             }
         };
-        report.branch = Some(outcome?);
+        match outcome {
+            Ok(outcome) => report.branch = Some(outcome),
+            Err(error) if report.worktree_removed() => report.branch_error = Some(error),
+            Err(error) => return Err(error),
+        }
     }
 
     Ok(report)
@@ -3144,12 +3154,14 @@ mod tests {
         let mut steps = FakeSteps::new();
         steps.branch_error = true;
 
+        let mut reporter = EventReporter::default();
         let Err(failure) =
-            pending.finish_with_steps(UpstreamChoice::keep(), &mut steps, &mut SilentReporter)
+            pending.finish_with_steps(UpstreamChoice::keep(), &mut steps, &mut reporter)
         else {
             panic!("the branch process failure should stay fatal");
         };
 
+        assert_eq!(reporter.events, ["outcome", "hook"]);
         assert_eq!(failure.handoff(), Some(main.as_path()));
         assert_eq!(
             failure.into_error().to_string(),

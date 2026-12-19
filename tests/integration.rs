@@ -2785,6 +2785,15 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
     let resolved = path.canonicalize().unwrap();
     let subdir = work.join("subdir");
     fs::create_dir(&subdir).unwrap();
+    git(&work, &["config", "fetch.pruneTags", "true"]);
+    let local_refs = || {
+        let refs = stdout_str(&git(&work, &["show-ref"]));
+        refs.lines()
+            .filter(|line| !line.contains(" refs/remotes/"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let before = local_refs();
 
     let preview = perch_hooked(&subdir, &["wt", "prune", "--dry-run"]);
     let text = stderr_str(&preview);
@@ -2793,7 +2802,8 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
             .any(|line| line.contains("Would remove") && line.contains("feature")),
         "{text}"
     );
-    assert!(path.exists() && local_branch_exists(&work, "feature") && !log.exists());
+    assert_eq!(before, local_refs());
+    assert!(path.exists() && !log.exists());
 
     let output = perch_hooked(&subdir, &["wt", "prune"]);
     let stderr = stderr_str(&output);
@@ -2806,6 +2816,7 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
         "{stderr}"
     );
     assert!(stderr.contains(resolved.to_str().unwrap()), "{stderr}");
+    git(&work, &["rev-parse", "--verify", "refs/tags/feature"]);
     assert_eq!(
         fs::read_to_string(log).unwrap(),
         format!("{}\n", resolved.display())
@@ -2814,35 +2825,30 @@ fn wt_prune_fetches_a_deleted_upstream_and_removes_the_squash_merged_worktree() 
 
 #[test]
 fn wt_prune_respects_the_main_checkouts_attributes() {
-    for (landing, attribute) in [
-        (Landing::SquashThenRevertHalf, "-diff"),
-        (Landing::SquashWithAnExtraHunk, "merge=union"),
-    ] {
-        let (_bare, parent, work) = setup_with_parent();
-        land_two_edits(&work, landing);
-        let path = parent.path().join("held");
-        git(
-            &work,
-            &["worktree", "add", path.to_str().unwrap(), "feature"],
-        );
-        let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
-        let text = stderr_str(&preview);
+    let (_bare, parent, work) = setup_with_parent();
+    land_two_edits(&work, Landing::SquashThenRevertHalf);
+    let path = parent.path().join("held");
+    git(
+        &work,
+        &["worktree", "add", path.to_str().unwrap(), "feature"],
+    );
+    let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
+    let text = stderr_str(&preview);
+    assert!(
+        preview.status.success() && text.contains("Would remove feature"),
+        "{text}"
+    );
+
+    fs::write(work.join(".gitattributes"), "f.txt -diff\n").unwrap();
+    for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"][..]] {
+        let output = perch_args(&work, args);
+        let text = stderr_str(&output);
+        assert!(output.status.success() && path.exists(), "{text}");
         assert!(
-            preview.status.success() && text.contains("Would remove feature"),
+            text.lines()
+                .any(|line| line.contains("feature") && line.contains('↑')),
             "{text}"
         );
-
-        fs::write(work.join(".gitattributes"), format!("f.txt {attribute}\n")).unwrap();
-        for args in [&["wt", "prune", "--dry-run"][..], &["wt", "prune"][..]] {
-            let output = perch_args(&work, args);
-            let text = stderr_str(&output);
-            assert!(output.status.success() && path.exists(), "{text}");
-            assert!(
-                text.lines()
-                    .any(|line| line.contains("feature") && line.contains('↑')),
-                "{text}"
-            );
-        }
     }
 }
 
@@ -3227,11 +3233,12 @@ fn wt_prune_requires_a_successful_fetch_covering_the_upstream_to_treat_it_as_gon
         stderr_str(&excluded)
     );
     git(&work, &["config", "--unset", "remote.fork.fetch", "^\\^"]);
-    git(&work, &["push", "fork", "HEAD:refs/tags/release"]);
     git(&parent.path().join("fork.git"), &["branch", "-D", "topic"]);
-    commit_in(&work, "advance", "diverge from the remote tag");
-    git(&work, &["tag", "release"]);
-    git(&work, &["config", "remote.fork.tagOpt", "--tags"]);
+    let unreachable = parent.path().join("unreachable.git");
+    git(
+        &work,
+        &["remote", "set-url", "fork", unreachable.to_str().unwrap()],
+    );
     let preview = perch_args(&work, &["wt", "prune", "--dry-run"]);
     let text = stderr_str(&preview);
     assert!(

@@ -363,11 +363,22 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
         return FetchOutcome::Failed("prune requires a single remote".into());
     }
     let key = format!("remote.{remote}.fetch");
-    for entry in config.iter().filter(|entry| config_key(entry) == key) {
-        let Some((_, dest)) = config_value(entry).and_then(|spec| spec.split_once(':')) else {
+    // Naming the remote-tracking refspecs keeps Git from fetching or pruning anything else.
+    let mut refspecs = Vec::new();
+    for spec in config
+        .iter()
+        .filter(|entry| config_key(entry) == key)
+        .filter_map(|entry| config_value(entry))
+    {
+        let dest = spec.split_once(':').map_or("", |(_, dest)| dest);
+        if spec.starts_with('^')
+            || dest.starts_with("refs/remotes/")
+            || dest.starts_with("remotes/")
+        {
+            refspecs.push(spec);
             continue;
-        };
-        if dest.is_empty() || dest.starts_with("tags/") || dest.starts_with("remotes/") {
+        }
+        if dest.is_empty() || dest.starts_with("tags/") {
             continue;
         }
         let prefix = dest
@@ -381,6 +392,9 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
             return FetchOutcome::Failed(format!("{key} could update local branches"));
         }
     }
+    if refspecs.iter().all(|spec| spec.starts_with('^')) {
+        return FetchOutcome::Failed(format!("{key} maps nothing to remote-tracking refs"));
+    }
     let mut command = git_cmd(None);
     // Automatic maintenance can prune missing registrations before we inspect their indexes.
     command.args([
@@ -391,17 +405,23 @@ fn prune_fetch(remote: &str) -> FetchOutcome {
         "-c",
         "maintenance.auto=false",
     ]);
-    fetch_with(command, remote)
+    command
+        .args(fetch_args(remote))
+        .arg("--no-tags")
+        .args(refspecs);
+    fetch_with(command)
 }
 
 #[must_use]
 pub fn fetch(dir: Option<&Path>, remote: &str) -> FetchOutcome {
-    fetch_with(git_cmd(dir), remote)
+    let mut command = git_cmd(dir);
+    command.args(fetch_args(remote));
+    fetch_with(command)
 }
 
 /// Retry once when a concurrent fetch of the same remote won the ref lock.
-fn fetch_with(mut command: Command, remote: &str) -> FetchOutcome {
-    command.env("LC_ALL", "C").args(fetch_args(remote));
+fn fetch_with(mut command: Command) -> FetchOutcome {
+    command.env("LC_ALL", "C");
     match fetch_once(&mut command) {
         FetchOutcome::Failed(detail) if is_lost_ref_lock_error(&detail) => fetch_once(&mut command),
         outcome => outcome,
@@ -1119,7 +1139,7 @@ pub fn stale_branches(remote: &str) -> AppResult<Vec<StaleBranch>> {
 /// One `wt prune` run: a single fetch, then every worktree judged by the refs it left.
 pub(crate) struct Prune {
     /// Each candidate's registration, keyed by its listed path.
-    pub admins: HashMap<PathBuf, PathBuf>,
+    pub registrations: HashMap<PathBuf, PathBuf>,
     common: PathBuf,
     pub fetch: FetchOutcome,
     /// The shell's directory and perch's own, which no removal may contain.
@@ -1133,7 +1153,7 @@ impl Prune {
         let remote = current_remote(None, current_branch(None)?.as_deref());
         let fetch = prune_fetch(&remote);
         Ok(Self {
-            admins: HashMap::new(),
+            registrations: HashMap::new(),
             common: common_dir()?.canonicalize()?,
             fetch,
             protected: [shell, cwd],
@@ -1163,7 +1183,7 @@ impl Prune {
     pub(crate) fn still_removable(&self, path: &Path) -> AppResult<bool> {
         let (Some(assessed), Some(admin)) = (
             self.worktrees.iter().find(|wt| wt.path == path),
-            self.admins.get(path),
+            self.registrations.get(path),
         ) else {
             return Ok(false);
         };

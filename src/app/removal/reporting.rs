@@ -288,6 +288,7 @@ mod tests {
             target,
             worktree,
             branch,
+            branch_error: None,
         }
     }
 

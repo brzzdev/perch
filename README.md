@@ -207,7 +207,7 @@ If the worktree directory name collides with `list`, `ls`, `new`, `prune`, `remo
 
 `--no-switch` suppresses the directory handoff to the shell wrapper. Creation, fetching, hooks, and stale-branch cleanup still run as usual.
 
-Run `perch wt prune --dry-run` to see which worktrees would go and which need a decision. The preview fetches like a real run, updating only remote-tracking refs, then stops before removing anything. Both modes skip the fetch with a warning if its refspec could overwrite or delete local branches.
+Run `perch wt prune --dry-run` to see which worktrees would go and which need a decision. The preview fetches like a real run, then stops before removing anything. Both modes fetch only the remote's remote-tracking refspecs, without tags, so local branches, tags, and notes stay as they are. Both modes skip the fetch with a warning if its refspec could overwrite or delete local branches.
 
 `perch wt prune` fetches and applies the [stale branch rules](#cleaning-up-stale-branches) to linked worktrees. It treats an upstream as gone only after fetching its remote successfully. It clears missing registrations unless the branch is kept or still published. It skips in-progress Git operations and removes detached worktrees whose commits the default branch already reaches. A detached worktree with commits outside that history is listed with `↑` and stays. The main checkout, the shell's worktree, the worktree selected by `-C`, and branches in `perch.keep` always stay.
 

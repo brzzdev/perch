@@ -235,7 +235,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
             && !staged.contains(&wt.path)
             && let Some(admin) = prune.registration(wt, &prune.worktrees)
         {
-            prune.admins.insert(wt.path.clone(), admin);
+            prune.registrations.insert(wt.path.clone(), admin);
             candidates.push(wt.clone());
         } else if !qualifies && wt.branch.is_none() {
             let action = if options.dry_run { WOULD_KEEP } else { "Kept" };
@@ -250,7 +250,7 @@ pub(crate) fn run_prune(options: PruneOptions, shell_directory: Option<&Path>) -
     }
     let assessment = removal::assess(removal::Request::Worktrees(
         removal::WorktreeRequest::new(candidates, None, None, git::Forcing::Unforced)
-            .for_prune(prune.admins.clone()),
+            .for_prune(prune.registrations.clone()),
     ))?;
     if let Some(choice) = prune_choice(&assessment, options)? {
         assessment.choose(choice)?.finish_prune(prune)?;

@@ -2034,7 +2034,8 @@ pub fn equivalent_branches(
 /// remote that cannot be reached proves nothing, and nor does a URL that
 /// resolves per directory, since it is asked from `dir`. Asked rather than
 /// fetched, because `-d` finds an upstream through the refspec, so a fetched
-/// ref would not change its answer.
+/// ref would not change its answer. Only an equal tip proves it: without a
+/// fetch, a server copy that is ahead looks the same as one that has diverged.
 #[must_use]
 pub fn server_proven_branches(
     dir: Option<&Path>,

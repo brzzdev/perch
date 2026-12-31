@@ -1133,6 +1133,8 @@ enum BranchCheck {
 }
 
 impl BranchCheck {
+    /// Without a target the rows would wait on the network to draw, and their markers already
+    /// license forcing.
     fn for_target(target: Option<&str>) -> Self {
         if target.is_some() {
             Self::AskServer

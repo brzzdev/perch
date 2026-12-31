@@ -1116,8 +1116,7 @@ fn anchor_refs(remote: &str) -> Option<(String, [String; 2])> {
 /// never tested against the anchor.
 ///
 /// A ground says why a branch is offered, never what deleting it would destroy,
-/// so it is rendered as a word and never as a `Marker` — see [ADR
-/// 0004](../docs/adr/0004-a-ground-is-not-a-marker.md).
+/// so it is rendered as a word: a `Marker` would license forcing (ADR 0001).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Ground {
     /// The upstream it tracked was deleted from the remote.
@@ -1466,7 +1465,7 @@ pub(crate) fn default_branch(remote: &str) -> Option<String> {
 /// Branches held back from the cleanup sweep: `perch.keep` entries, plus the
 /// remote's default branch. Private, and read by [`sweep`] alone — keeping is
 /// about the sweep and nothing else, so nothing that draws a picker or removes
-/// a named branch may consult it. See ADR 0011.
+/// a named branch may consult it.
 fn kept_branches(remote: &str) -> HashSet<String> {
     let mut kept: HashSet<String> = config_values("perch.keep").into_iter().collect();
     if let Some(default) = default_branch(remote) {
@@ -2031,9 +2030,11 @@ pub fn equivalent_branches(
 }
 
 /// Unfetched branches whose upstream the server holds at the branch's own tip:
-/// what `-d` would accept were the upstream fetched. A remote that cannot be
-/// reached proves nothing, and nor does a URL that resolves per directory,
-/// since it is asked from `dir`.
+/// what `-d` would accept were the upstream covered by a fetch refspec. A
+/// remote that cannot be reached proves nothing, and nor does a URL that
+/// resolves per directory, since it is asked from `dir`. Asked rather than
+/// fetched, because `-d` finds an upstream through the refspec, so a fetched
+/// ref would not change its answer.
 #[must_use]
 pub fn server_proven_branches(
     dir: Option<&Path>,
@@ -2943,7 +2944,9 @@ pub fn record_inherited_repository() {
 }
 
 /// A `git` command rooted in `dir`, clearing inherited repository variables unless they lead there.
-/// `GIT_CONFIG` always goes: only `git config` reads it (ADR 0016).
+/// `GIT_CONFIG` always goes: only `git config` reads it, so perch would decide from config that
+/// `fetch` and `push` ignore. It is cleared here, not from perch's own environment, so perch's hooks
+/// still see it.
 pub(crate) fn git_cmd(dir: Option<&Path>) -> Command {
     let mut cmd = Command::new("git");
     cmd.env_remove("GIT_CONFIG");

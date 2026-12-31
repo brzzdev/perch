@@ -1,8 +1,8 @@
 # Worktree removal detaches file reclamation
 
-`git worktree remove` deregisters a worktree and unlinks its directory in one synchronous command. The unlink dominates runtime for large ignored trees. A measured 260,000-file worktree takes about 15 seconds even though perch has finished every repository decision before that wait.
+`git worktree remove` deregisters a worktree and unlinks its directory in one synchronous command. The unlink dominates runtime for large ignored trees.
 
-Perch now moves a removable worktree to a collision-resistant hidden sibling on the same volume, asks Git to prune and verify the missing registration, then starts deletion in a separate session. `wt rm` returns after the worker starts. Reclaiming disk space may finish later.
+Perch moves a removable worktree to a collision-resistant hidden sibling on the same volume, asks Git to prune and verify the missing registration, then starts deletion in a separate session. `wt rm` returns after the worker starts. Reclaiming disk space may finish later.
 
 ## Consequences
 

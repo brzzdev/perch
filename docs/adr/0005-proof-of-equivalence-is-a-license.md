@@ -6,8 +6,8 @@ warning is true and useless — the commits it names are irrecoverable only in t
 *hashes* are, and their content sits in the anchor under another name. So perch proves the
 content case for itself: a branch whose whole diff against the anchor is already present there as
 some other commit is *Equivalent*, carries no *Risk*, draws no *Marker*, and is deleted without
-being asked about. That makes proof a third source of *License* alongside the markers shown and an
-explicit `--force`, which [ADR 0001](./0001-warned-means-forceable.md) did not anticipate.
+being asked about. That makes proof a third source of *License* alongside
+[the markers shown](./0001-warned-means-forceable.md) and an explicit `--force`.
 
 ## Considered options
 
@@ -22,9 +22,8 @@ explicit `--force`, which [ADR 0001](./0001-warned-means-forceable.md) did not a
 
 ## How it is proven
 
-Besides the ancestry route that [ADR 0012](./0012-equivalence-answers-every-removal.md) puts ahead of
-them, three routes prove it, and any one suffices, because work lands in more shapes than one test
-sees:
+An anchor that already reaches the tip proves it. Failing that, three routes do, and any one
+suffices, because work lands in more shapes than one test sees:
 
 - **The patch already landed.** The branch's whole diff over its merge-base is synthesised as one
   commit and handed to `git cherry`, which answers by patch id. This survives the anchor moving on
@@ -75,10 +74,13 @@ sees:
 
 ## Consequences
 
-- **Equivalence only ever subtracts.** It removes a warning from a branch already on the cleanup
-  prompt; it never puts one there. *Stale* keeps reading what a branch tracks, never its content —
-  a branch cut from the anchor and never committed to is trivially equivalent, and would otherwise
-  be offered for deletion the moment it was created.
+- **Equivalence only ever subtracts.** It removes a warning from a branch on the cleanup prompt or
+  named for removal; it never puts one on the prompt. *Stale* keeps reading what a branch tracks,
+  never its content — a branch cut from the anchor and never committed to is trivially equivalent,
+  and would otherwise be offered for deletion the moment it was created.
+- **Every removal asks.** `br rm` and `wt rm` ask for the proof as the cleanup prompt does, first of
+  the local anchor and then of its remote counterpart, since a forge merge lands on the remote.
+  Otherwise a forge that deletes the head branch on merge would draw a warning on every squash merge.
 - **The proof is pinned to both commits it was made from.** *License* covers what was established
   and nothing more, and equivalence is established on a pair: where the branch stood, and what the
   anchor held. Both are re-checked before the force-delete. A branch that grew a commit holds work

@@ -9,7 +9,7 @@ const GIT_SPAWN: &str = r#"Command::new("git")"#;
 const GIT_CMD_SIGNATURE: &str = "fn git_cmd(";
 
 /// `git_cmd` drops `GIT_CONFIG`, so a `git` started any other way could read
-/// config git itself never acts on (ADR 0016).
+/// config git itself never acts on.
 #[test]
 fn every_git_perch_starts_goes_through_git_cmd() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
